@@ -24,6 +24,12 @@ export const areaSeedData = [
     "title": "React",
     "summary": "Components, state, and rendering performance in a live Vite app.",
     "displayOrder": 40
+  },
+  {
+    "slug": "the-way-of-the-serge",
+    "title": "The Way of the Serge",
+    "summary": "Break-fix drills from the DevOps course: cause a real failure, read the evidence, fix it.",
+    "displayOrder": 50
   }
 ] as const;
 
@@ -538,5 +544,105 @@ export const scenarioSeedData = [
     "templatePath": "scenarios/react/product-dashboard/workspace",
     "previewCommand": "npm run dev -- --host 0.0.0.0 --port 5173",
     "validationCommand": "npm test -- --run --reporter=json"
+  },
+  {
+    "manifestVersion": 2,
+    "slug": "the-way-of-the-serge-playground",
+    "area": "the-way-of-the-serge",
+    "sourceDir": "the-way-of-the-serge/playground",
+    "kind": "terminal",
+    "title": "Playground",
+    "summary": "An empty Linux shell. No steps, no checks.",
+    "difficulty": 1,
+    "difficultyLabel": "easy",
+    "tags": [
+      "linux",
+      "playground"
+    ],
+    "status": "active",
+    "displayOrder": 0,
+    "ttlSeconds": 3600,
+    "tabs": [
+      "terminal"
+    ],
+    "workspace": {
+      "cwd": "/workspace",
+      "user": "learner"
+    },
+    "intro": "A blank Linux shell with an empty `/workspace` directory. Nothing here is\nchecked — experiment freely.\n\n```bash\nuname -a\n```\n",
+    "finish": "The session ends when its timer runs out or when you stop it.\n",
+    "steps": [],
+    "domainTitle": "The Way of the Serge",
+    "domainSummary": "Break-fix drills from the DevOps course: cause a real failure, read the evidence, fix it.",
+    "scenarioLabel": "Terminal scenario"
+  },
+  {
+    "manifestVersion": 2,
+    "slug": "bf-05-service-wont-start",
+    "area": "the-way-of-the-serge",
+    "sourceDir": "the-way-of-the-serge/bf-05-service-wont-start",
+    "kind": "terminal",
+    "title": "BF-05: A Service That Won't Start",
+    "summary": "Run an app under systemd, break its unit, find the exit code that explains the failure, and see why daemon-reload matters.",
+    "difficulty": 2,
+    "difficultyLabel": "medium",
+    "tags": [
+      "linux",
+      "systemd",
+      "break-fix",
+      "troubleshooting"
+    ],
+    "status": "active",
+    "displayOrder": 50,
+    "ttlSeconds": 5400,
+    "tabs": [
+      "terminal"
+    ],
+    "workspace": {
+      "cwd": "/workspace",
+      "user": "root"
+    },
+    "setup": "scripts/setup.sh",
+    "intro": "A deploy fails with one line: **`Job for myapp.service failed`**. The line does\nnot say why. systemd does know why, and this exercise is about getting it to\ntell you.\n\nYou will install a tiny app, confirm that it works, then break it. Starting from\na working service means that any failure you see is the one you caused.\n\n| Piece | Path |\n|---|---|\n| App | `/opt/myapp/myapp.sh` |\n| App config | `/opt/myapp/myapp.conf` |\n| Unit | `/etc/systemd/system/myapp.service` |\n| Known-good copy of the unit | `~/myapp.service.good` |\n\n<details>\n<summary>What is simulated here</summary>\n\nLab sessions cannot run the real systemd, so `systemctl`, `journalctl` and\n`systemd-analyze verify` are small stand-ins. They cover everything in this\nexercise, with the wording and exit codes of real systemd 257. For a command,\noption or unit setting that they do not know, they print a line that starts with\n`[lab]`. Beyond the exercise, small details can differ from the real thing.\n\nOne difference to know about: `User=myapp` has to be a real user, but the app\nitself runs as root. You are root too, so `sudo` changes nothing here. The\ncommands keep it because you need it on a real server.\n\n</details>\n\nClick **START** to begin.\n",
+    "finish": "You took a service from \"Job failed\" to a cause, and then to a fix.\n\n| Exit code | What failed | Look at |\n|---|---|---|\n| `203/EXEC` | The program was not found, or is not executable | `ExecStart=`, `chmod`, the `#!` line |\n| `200/CHDIR` | The working directory | `WorkingDirectory=` |\n| `217/USER` | The user | `User=` |\n| `1` | The app started, then quit | The app's own lines in `journalctl` |\n\nsystemd uses codes from 200 up when it cannot start your app. An app can exit\nwith the same numbers, so check the log: `Failed at step` means that systemd\nfailed, before your app ran.\n\nTwo habits to keep:\n\n- Read `systemctl status` and `journalctl -u` **before** you change anything.\n- After you edit a unit: `daemon-reload`, then start or restart.\n\n<details>\n<summary>Cleaning up on a real server</summary>\n\nThis session is thrown away when it ends. If you did the exercise on a server of\nyour own, remove it with:\n\n```text\nsudo systemctl stop myapp\nsudo rm -f /etc/systemd/system/myapp.service\nsudo systemctl daemon-reload\nsudo systemctl reset-failed myapp 2>/dev/null\nsudo rm -rf /opt/myapp\nsudo userdel myapp\nrm -f ~/myapp.service.good\n```\n\n</details>\n",
+    "steps": [
+      {
+        "title": "Install the app",
+        "content": "Create the user that the service will run as. It is a system user: it cannot log\nin, and it has no home directory.\n\n```bash\nsudo useradd --system --user-group --no-create-home --shell /usr/bin/nologin myapp\n```\n\nCreate the app's directory and its config:\n\n```bash\nsudo mkdir -p /opt/myapp\necho 'GREETING=hello' | sudo tee /opt/myapp/myapp.conf\n```\n\nNow the app. It reads its config, logs a line, then logs a heartbeat every 30\nseconds:\n\n```bash\nsudo tee /opt/myapp/myapp.sh >/dev/null <<'EOT'\n#!/usr/bin/env bash\nconf=/opt/myapp/myapp.conf\nif [ ! -r \"$conf\" ]; then\n  echo \"ERROR: cannot read $conf\" >&2\n  exit 1\nfi\n. \"$conf\"\necho \"myapp started: $GREETING\"\nwhile true; do\n  sleep 30\n  echo \"heartbeat\"\ndone\nEOT\n```\n\nMake it executable:\n\n```bash\nsudo chmod 755 /opt/myapp/myapp.sh\n```\n",
+        "verify": "scripts/step1-verify.sh"
+      },
+      {
+        "title": "Run it as a service",
+        "content": "A **unit file** tells systemd how to run the app. Create it:\n\n```bash\nsudo tee /etc/systemd/system/myapp.service >/dev/null <<'EOT'\n[Unit]\nDescription=BF-05 practice app\n\n[Service]\nType=exec\nUser=myapp\nWorkingDirectory=/opt/myapp\nExecStart=/opt/myapp/myapp.sh\n\n[Install]\nWantedBy=multi-user.target\nEOT\n```\n\n`Type=exec` matters here. It makes `systemctl start` wait until the program has\nactually launched, so a bad path gives you an error straight away. With the\ndefault, `Type=simple`, `systemctl start` can print nothing even though the\nservice has failed.\n\nStart it:\n\n```bash\nsudo systemctl daemon-reload\nsudo systemctl start myapp\n```\n\nCheck that it runs, and read its log:\n\n```bash\nsystemctl is-active myapp\njournalctl -u myapp -n 5 --no-pager\n```\n\nYou should see `active`, and `myapp started: hello` in the log. When you see\nboth, save a good copy of the unit:\n\n```bash\ncp /etc/systemd/system/myapp.service ~/myapp.service.good\n```\n",
+        "verify": "scripts/step2-verify.sh"
+      },
+      {
+        "title": "Break it",
+        "content": "Now cause the incident. This misspells the `ExecStart` path: `myapp.sh` becomes\n`myap.sh`.\n\n```bash\nsudo systemctl stop myapp\nsudo sed -i 's|^ExecStart=.*|ExecStart=/opt/myapp/myap.sh|' /etc/systemd/system/myapp.service\nsudo systemctl daemon-reload\nsudo systemctl start myapp\n```\n\nYou should see `Job for myapp.service failed…`. Don't fix anything yet.\n",
+        "verify": "scripts/step3-verify.sh"
+      },
+      {
+        "title": "Diagnose it",
+        "content": "Pretend you did not cause this. Two questions to answer:\n\n1. Which **exit code** did the service's main process end with?\n2. Which **path** is wrong?\n\nStart with the status. `-l` stops systemd from shortening long lines:\n\n```bash\nsystemctl status myapp -l --no-pager\n```\n\nThen the log, which goes further back than the last few lines:\n\n```bash\njournalctl -u myapp -n 50 --no-pager\n```\n\nSee which unit file systemd is using, and ask systemd to check it:\n\n```bash\nsystemctl cat myapp\nsystemd-analyze verify /etc/systemd/system/myapp.service\n```\n\nWrite both answers into `/workspace/diagnosis.txt`, in place of `CODE` and\n`PATH`:\n\n```text\necho 'CODE PATH' > /workspace/diagnosis.txt\n```\n\n<details>\n<summary>Hint</summary>\n\nIn the status output, look for `status=` on the `Main PID` line. The word after\nthe slash names what failed. Then find `Failed at step` in the log: systemd\nwrites that line when it could not start your app at all, and it names the path.\n\n</details>\n",
+        "verify": "scripts/step4-verify.sh"
+      },
+      {
+        "title": "Fix the file, and nothing else",
+        "content": "Correct the path, but leave out the reload **on purpose**:\n\n```bash\nsudo sed -i 's|^ExecStart=.*|ExecStart=/opt/myapp/myapp.sh|' /etc/systemd/system/myapp.service\nsudo systemctl start myapp\n```\n\nIt **still fails**, now with a warning that the unit file changed on disk. The\nfile is right, but systemd is still using the old version that it has in memory.\n\nCompare the two. The file:\n\n```bash\ngrep ExecStart /etc/systemd/system/myapp.service\n```\n\nWhat systemd just tried to run:\n\n```bash\nsystemctl status myapp --no-pager\n```\n",
+        "verify": "scripts/step5-verify.sh"
+      },
+      {
+        "title": "Reload systemd",
+        "content": "Tell systemd to read its unit files again, then start the service:\n\n```bash\nsudo systemctl daemon-reload\nsudo systemctl start myapp\n```\n\n```bash\nsystemctl is-active myapp\n```\n\n`active`: the incident is over.\n\nForgetting `daemon-reload` after editing a unit is the most common mistake with\nsystemd. When a fix \"doesn't work\", check this first.\n",
+        "verify": "scripts/step6-verify.sh"
+      },
+      {
+        "title": "Optional: the other exit codes",
+        "content": "Three more ways to break the same service. Run one break, find its exit code,\nthen **reset** before you try the next.\n\n**Reset:**\n\n```bash\nsudo cp ~/myapp.service.good /etc/systemd/system/myapp.service\necho 'GREETING=hello' | sudo tee /opt/myapp/myapp.conf\nsudo systemctl daemon-reload\nsudo systemctl reset-failed myapp\nsudo systemctl restart myapp\nsystemctl is-active myapp\n```\n\n**See the code after any break:**\n\n```bash\nsystemctl show myapp -p Result -p ExecMainStatus\njournalctl -u myapp -n 8 --no-pager\n```\n\n### The working directory doesn't exist\n\n```bash\nsudo sed -i 's|^WorkingDirectory=.*|WorkingDirectory=/opt/nope|' /etc/systemd/system/myapp.service\nsudo systemctl daemon-reload\nsudo systemctl restart myapp\n```\n\n<details>\n<summary>What you should find</summary>\n\n**200/CHDIR.** The log line is misleading: `Failed at step CHDIR spawning\n/opt/myapp/myapp.sh: No such file or directory`, but `myapp.sh` is fine. The\nword after `step` tells you what is really missing.\n\n</details>\n\n### The user doesn't exist\n\n```bash\nsudo sed -i 's|^User=.*|User=ghost|' /etc/systemd/system/myapp.service\nsudo systemctl daemon-reload\nsudo systemctl restart myapp\n```\n\n<details>\n<summary>What you should find</summary>\n\n**217/USER.** Same pattern: `Failed at step USER`.\n\n</details>\n\n### The app itself fails\n\n```bash\nsudo rm /opt/myapp/myapp.conf\nsudo systemctl restart myapp\n```\n\n<details>\n<summary>What you should find</summary>\n\n**1/FAILURE**, and probably **no error** from `systemctl restart`: systemd did\nlaunch the program, and the app quit afterwards. `systemctl status myapp` shows\nthe failure, and the app's own `ERROR:` line is in the log.\n\n</details>\n\nIf you see `Start request repeated too quickly`, you started it too many times\nin a few seconds. Run `sudo systemctl reset-failed myapp` and try again.\n"
+      }
+    ],
+    "domainTitle": "The Way of the Serge",
+    "domainSummary": "Break-fix drills from the DevOps course: cause a real failure, read the evidence, fix it.",
+    "scenarioLabel": "Terminal scenario"
   }
 ] as const;

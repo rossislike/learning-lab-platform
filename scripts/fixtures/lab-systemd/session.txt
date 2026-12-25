@@ -1,0 +1,1054 @@
+# part 1
+## no unit yet
+$ systemctl start myapp
+Failed to start myapp.service: Unit myapp.service not found.
+[exit 5]
+$ systemctl stop myapp
+Failed to stop myapp.service: Unit myapp.service not loaded.
+[exit 5]
+$ systemctl restart myapp
+Failed to restart myapp.service: Unit myapp.service not found.
+[exit 5]
+$ systemctl status myapp
+Unit myapp.service could not be found.
+[exit 4]
+$ systemctl cat myapp
+No files found for myapp.service.
+[exit 1]
+$ systemctl enable myapp
+Failed to enable unit: Unit myapp.service does not exist
+[exit 1]
+$ systemctl disable myapp
+Failed to disable unit: Unit myapp.service does not exist
+[exit 1]
+$ systemctl is-active myapp
+inactive
+[exit 4]
+$ systemctl is-enabled myapp
+not-found
+[exit 4]
+$ systemctl is-failed myapp
+inactive
+[exit 4]
+$ systemctl reset-failed myapp
+Failed to reset failed state of unit myapp.service: Unit myapp.service not loaded.
+[exit 1]
+$ systemctl show myapp -p LoadState,ActiveState,Result
+Result=success
+LoadState=not-found
+ActiveState=inactive
+[exit 0]
+$ journalctl -u myapp --no-pager
+-- No entries --
+[exit 0]
+$ systemd-analyze verify /etc/systemd/system/myapp.service
+Unit myapp.service not found.
+[exit 1]
+$ systemctl start
+Too few arguments.
+[exit 1]
+$ systemd-analyze verify
+Too few arguments.
+[exit 1]
+$ journalctl -u
+journalctl: option requires an argument -- 'u'
+[exit 1]
+## a working service
+$ systemctl status myapp --no-pager
+○ myapp.service - BF-05 practice app
+     Loaded: loaded (/etc/systemd/system/myapp.service; disabled; preset: enabled)
+     Active: inactive (dead)
+[exit 3]
+$ systemctl daemon-reload
+[exit 0]
+$ systemctl start myapp
+[exit 0]
+$ systemctl start myapp
+[exit 0]
+$ systemctl is-active myapp
+active
+[exit 0]
+$ systemctl is-enabled myapp
+disabled
+[exit 1]
+$ journalctl -u myapp -n 5 --no-pager
+Dec 25 18:40:48 lab systemd[1]: Starting myapp.service - BF-05 practice app...
+Dec 25 18:40:48 lab systemd[1]: Started myapp.service - BF-05 practice app.
+Dec 25 18:40:48 lab myapp.sh[155]: myapp started: hello
+[exit 0]
+$ systemctl status myapp -l --no-pager
+● myapp.service - BF-05 practice app
+     Loaded: loaded (/etc/systemd/system/myapp.service; disabled; preset: enabled)
+     Active: active (running) since Fri 2026-12-25 18:40:48 UTC; 452ms ago
+ Invocation: 9e2a430db9ba496d883efbdcf90027ac
+   Main PID: 155 (bash)
+      Tasks: 2 (limit: 9444)
+     Memory: 532K (peak: 1.7M)
+        CPU: 5ms
+     CGroup: /system.slice/myapp.service
+             ├─155 bash /opt/myapp/myapp.sh
+             └─157 sleep 30
+
+Dec 25 18:40:48 lab systemd[1]: Starting myapp.service - BF-05 practice app...
+Dec 25 18:40:48 lab systemd[1]: Started myapp.service - BF-05 practice app.
+Dec 25 18:40:48 lab myapp.sh[155]: myapp started: hello
+[exit 0]
+$ systemctl show myapp -p Result -p ExecMainStatus -p ExecMainCode -p ActiveState -p SubState -p NeedDaemonReload -p LoadState -p FragmentPath
+Result=success
+ExecMainCode=0
+ExecMainStatus=0
+LoadState=loaded
+ActiveState=active
+SubState=running
+FragmentPath=/etc/systemd/system/myapp.service
+NeedDaemonReload=no
+[exit 0]
+$ systemctl cat myapp
+# /etc/systemd/system/myapp.service
+[Unit]
+Description=BF-05 practice app
+
+[Service]
+Type=exec
+User=myapp
+WorkingDirectory=/opt/myapp
+ExecStart=/opt/myapp/myapp.sh
+
+[Install]
+WantedBy=multi-user.target
+[exit 0]
+$ systemd-analyze verify /etc/systemd/system/myapp.service
+[exit 0]
+$ systemctl list-units "my*" --no-pager
+  UNIT          LOAD   ACTIVE SUB     DESCRIPTION
+  myapp.service loaded active running BF-05 practice app
+
+Legend: LOAD   → Reflects whether the unit definition was properly loaded.
+        ACTIVE → The high-level unit activation state, i.e. generalization of SUB.
+        SUB    → The low-level unit activation state, values depend on unit type.
+
+1 loaded units listed. Pass --all to see loaded but inactive units, too.
+To show all installed unit files use 'systemctl list-unit-files'.
+[exit 0]
+## stopped: forgotten, so an edit needs no reload
+$ systemctl stop myapp
+[exit 0]
+$ systemctl is-active myapp
+inactive
+[exit 3]
+$ journalctl -xeu myapp --no-pager
+Dec 25 18:40:48 lab systemd[1]: Starting myapp.service - BF-05 practice app...
+░░ Subject: A start job for unit myapp.service has begun execution
+░░ Defined-By: systemd
+░░ Support: https://www.debian.org/support
+░░ 
+░░ A start job for unit myapp.service has begun execution.
+░░ 
+░░ The job identifier is 93.
+Dec 25 18:40:48 lab systemd[1]: Started myapp.service - BF-05 practice app.
+░░ Subject: A start job for unit myapp.service has finished successfully
+░░ Defined-By: systemd
+░░ Support: https://www.debian.org/support
+░░ 
+░░ A start job for unit myapp.service has finished successfully.
+░░ 
+░░ The job identifier is 93.
+Dec 25 18:40:48 lab myapp.sh[155]: myapp started: hello
+Dec 25 18:40:49 lab systemd[1]: Stopping myapp.service - BF-05 practice app...
+░░ Subject: A stop job for unit myapp.service has begun execution
+░░ Defined-By: systemd
+░░ Support: https://www.debian.org/support
+░░ 
+░░ A stop job for unit myapp.service has begun execution.
+░░ 
+░░ The job identifier is 213.
+Dec 25 18:40:49 lab systemd[1]: myapp.service: Deactivated successfully.
+░░ Subject: Unit succeeded
+░░ Defined-By: systemd
+░░ Support: https://www.debian.org/support
+░░ 
+░░ The unit myapp.service has successfully entered the 'dead' state.
+Dec 25 18:40:49 lab systemd[1]: Stopped myapp.service - BF-05 practice app.
+░░ Subject: A stop job for unit myapp.service has finished
+░░ Defined-By: systemd
+░░ Support: https://www.debian.org/support
+░░ 
+░░ A stop job for unit myapp.service has finished.
+░░ 
+░░ The job identifier is 213 and the job result is done.
+[exit 0]
+$ systemctl status myapp --no-pager
+○ myapp.service - BF-05 practice app
+     Loaded: loaded (/etc/systemd/system/myapp.service; disabled; preset: enabled)
+     Active: inactive (dead)
+
+Dec 25 18:40:48 lab systemd[1]: Starting myapp.service - BF-05 practice app...
+Dec 25 18:40:48 lab systemd[1]: Started myapp.service - BF-05 practice app.
+Dec 25 18:40:48 lab myapp.sh[155]: myapp started: hello
+Dec 25 18:40:49 lab systemd[1]: Stopping myapp.service - BF-05 practice app...
+Dec 25 18:40:49 lab systemd[1]: myapp.service: Deactivated successfully.
+Dec 25 18:40:49 lab systemd[1]: Stopped myapp.service - BF-05 practice app.
+[exit 3]
+## 203/EXEC
+$ systemctl daemon-reload
+[exit 0]
+$ systemctl start myapp
+Job for myapp.service failed because the control process exited with error code.
+See "systemctl status myapp.service" and "journalctl -xeu myapp.service" for details.
+[exit 1]
+$ systemctl status myapp -l --no-pager
+× myapp.service - BF-05 practice app
+     Loaded: loaded (/etc/systemd/system/myapp.service; disabled; preset: enabled)
+     Active: failed (Result: exit-code) since Fri 2026-12-25 18:40:49 UTC; 7ms ago
+ Invocation: c30319219d4b4b8c86af9a6642e285b2
+    Process: 195 ExecStart=/opt/myapp/myap.sh (code=exited, status=203/EXEC)
+   Main PID: 195 (code=exited, status=203/EXEC)
+   Mem peak: 1.7M
+        CPU: 4ms
+
+Dec 25 18:40:49 lab systemd[1]: Starting myapp.service - BF-05 practice app...
+Dec 25 18:40:49 lab (myap.sh)[195]: myapp.service: Unable to locate executable '/opt/myapp/myap.sh': No such file or directory
+Dec 25 18:40:49 lab (myap.sh)[195]: myapp.service: Failed at step EXEC spawning /opt/myapp/myap.sh: No such file or directory
+Dec 25 18:40:49 lab systemd[1]: myapp.service: Main process exited, code=exited, status=203/EXEC
+Dec 25 18:40:49 lab systemd[1]: myapp.service: Failed with result 'exit-code'.
+Dec 25 18:40:49 lab systemd[1]: Failed to start myapp.service - BF-05 practice app.
+[exit 3]
+$ systemctl status myapp -n 2 --no-pager
+× myapp.service - BF-05 practice app
+     Loaded: loaded (/etc/systemd/system/myapp.service; disabled; preset: enabled)
+     Active: failed (Result: exit-code) since Fri 2026-12-25 18:40:49 UTC; 12ms ago
+ Invocation: c30319219d4b4b8c86af9a6642e285b2
+    Process: 195 ExecStart=/opt/myapp/myap.sh (code=exited, status=203/EXEC)
+   Main PID: 195 (code=exited, status=203/EXEC)
+   Mem peak: 1.7M
+        CPU: 4ms
+
+Dec 25 18:40:49 lab systemd[1]: myapp.service: Failed with result 'exit-code'.
+Dec 25 18:40:49 lab systemd[1]: Failed to start myapp.service - BF-05 practice app.
+[exit 3]
+$ journalctl -u myapp -n 50 --no-pager
+Dec 25 18:40:48 lab systemd[1]: Starting myapp.service - BF-05 practice app...
+Dec 25 18:40:48 lab systemd[1]: Started myapp.service - BF-05 practice app.
+Dec 25 18:40:48 lab myapp.sh[155]: myapp started: hello
+Dec 25 18:40:49 lab systemd[1]: Stopping myapp.service - BF-05 practice app...
+Dec 25 18:40:49 lab systemd[1]: myapp.service: Deactivated successfully.
+Dec 25 18:40:49 lab systemd[1]: Stopped myapp.service - BF-05 practice app.
+Dec 25 18:40:49 lab systemd[1]: Starting myapp.service - BF-05 practice app...
+Dec 25 18:40:49 lab (myap.sh)[195]: myapp.service: Unable to locate executable '/opt/myapp/myap.sh': No such file or directory
+Dec 25 18:40:49 lab (myap.sh)[195]: myapp.service: Failed at step EXEC spawning /opt/myapp/myap.sh: No such file or directory
+Dec 25 18:40:49 lab systemd[1]: myapp.service: Main process exited, code=exited, status=203/EXEC
+Dec 25 18:40:49 lab systemd[1]: myapp.service: Failed with result 'exit-code'.
+Dec 25 18:40:49 lab systemd[1]: Failed to start myapp.service - BF-05 practice app.
+[exit 0]
+$ journalctl -xeu myapp --no-pager | tail -40
+░░ 
+░░ The job identifier is 214.
+Dec 25 18:40:49 lab (myap.sh)[195]: myapp.service: Unable to locate executable '/opt/myapp/myap.sh': No such file or directory
+░░ Subject: Process /opt/myapp/myap.sh could not be executed
+░░ Defined-By: systemd
+░░ Support: https://www.debian.org/support
+░░ 
+░░ The process /opt/myapp/myap.sh could not be executed and failed.
+░░ 
+░░ The error number returned by this process is 2.
+Dec 25 18:40:49 lab (myap.sh)[195]: myapp.service: Failed at step EXEC spawning /opt/myapp/myap.sh: No such file or directory
+░░ Subject: Process /opt/myapp/myap.sh could not be executed
+░░ Defined-By: systemd
+░░ Support: https://www.debian.org/support
+░░ 
+░░ The process /opt/myapp/myap.sh could not be executed and failed.
+░░ 
+░░ The error number returned by this process is 2.
+Dec 25 18:40:49 lab systemd[1]: myapp.service: Main process exited, code=exited, status=203/EXEC
+░░ Subject: Unit process exited
+░░ Defined-By: systemd
+░░ Support: https://www.debian.org/support
+░░ 
+░░ An ExecStart= process belonging to unit myapp.service has exited.
+░░ 
+░░ The process' exit code is 'exited' and its exit status is 203.
+Dec 25 18:40:49 lab systemd[1]: myapp.service: Failed with result 'exit-code'.
+░░ Subject: Unit failed
+░░ Defined-By: systemd
+░░ Support: https://www.debian.org/support
+░░ 
+░░ The unit myapp.service has entered the 'failed' state with result 'exit-code'.
+Dec 25 18:40:49 lab systemd[1]: Failed to start myapp.service - BF-05 practice app.
+░░ Subject: A start job for unit myapp.service has failed
+░░ Defined-By: systemd
+░░ Support: https://www.debian.org/support
+░░ 
+░░ A start job for unit myapp.service has finished with a failure.
+░░ 
+░░ The job identifier is 214 and the job result is failed.
+[exit 0]
+$ journalctl -u myapp -n 2 -o cat --no-pager
+myapp.service: Failed with result 'exit-code'.
+Failed to start myapp.service - BF-05 practice app.
+[exit 0]
+$ journalctl -u myapp -n 2 -r --no-pager
+Dec 25 18:40:49 lab systemd[1]: Failed to start myapp.service - BF-05 practice app.
+Dec 25 18:40:49 lab systemd[1]: myapp.service: Failed with result 'exit-code'.
+[exit 0]
+$ systemctl is-active myapp
+failed
+[exit 3]
+$ systemctl is-failed myapp
+failed
+[exit 0]
+$ systemctl show myapp -p Result -p ExecMainStatus -p ExecMainCode -p ActiveState -p SubState -p NeedDaemonReload -p LoadState -p FragmentPath
+Result=exit-code
+ExecMainCode=1
+ExecMainStatus=203
+LoadState=loaded
+ActiveState=failed
+SubState=failed
+FragmentPath=/etc/systemd/system/myapp.service
+NeedDaemonReload=no
+[exit 0]
+$ systemctl show myapp --value -p Result
+exit-code
+[exit 0]
+$ systemctl show myapp -P Result
+exit-code
+[exit 0]
+$ systemd-analyze verify /etc/systemd/system/myapp.service
+myapp.service: Command /opt/myapp/myap.sh is not executable: No such file or directory
+[exit 1]
+$ systemctl --failed --no-pager
+  UNIT          LOAD   ACTIVE SUB    DESCRIPTION
+● myapp.service loaded failed failed BF-05 practice app
+
+Legend: LOAD   → Reflects whether the unit definition was properly loaded.
+        ACTIVE → The high-level unit activation state, i.e. generalization of SUB.
+        SUB    → The low-level unit activation state, values depend on unit type.
+
+1 loaded units listed.
+[exit 0]
+## the path is fixed, systemd is not told
+$ systemctl start myapp
+Warning: The unit file, source configuration file or drop-ins of myapp.service changed on disk. Run 'systemctl daemon-reload' to reload units.
+Job for myapp.service failed because the control process exited with error code.
+See "systemctl status myapp.service" and "journalctl -xeu myapp.service" for details.
+[exit 1]
+$ systemctl show myapp -p Result -p ExecMainStatus -p ExecMainCode -p ActiveState -p SubState -p NeedDaemonReload -p LoadState -p FragmentPath
+Result=exit-code
+ExecMainCode=1
+ExecMainStatus=203
+LoadState=loaded
+ActiveState=failed
+SubState=failed
+FragmentPath=/etc/systemd/system/myapp.service
+NeedDaemonReload=yes
+[exit 0]
+$ systemctl cat myapp
+# Warning: myapp.service changed on disk, the version systemd has loaded is outdated.
+# This output shows the current version of the unit's original fragment and drop-in files.
+# If fragments or drop-ins were added or removed, they are not properly reflected in this output.
+# Run 'systemctl daemon-reload' to reload units.
+# /etc/systemd/system/myapp.service
+[Unit]
+Description=BF-05 practice app
+
+[Service]
+Type=exec
+User=myapp
+WorkingDirectory=/opt/myapp
+ExecStart=/opt/myapp/myapp.sh
+
+[Install]
+WantedBy=multi-user.target
+[exit 0]
+$ systemctl status myapp --no-pager
+Warning: The unit file, source configuration file or drop-ins of myapp.service changed on disk. Run 'systemctl daemon-reload' to reload units.
+× myapp.service - BF-05 practice app
+     Loaded: loaded (/etc/systemd/system/myapp.service; disabled; preset: enabled)
+     Active: failed (Result: exit-code) since Fri 2026-12-25 18:40:49 UTC; 14ms ago
+ Invocation: 91d5e0503a584757bfdf1da147da51d2
+    Process: 216 ExecStart=/opt/myapp/myap.sh (code=exited, status=203/EXEC)
+   Main PID: 216 (code=exited, status=203/EXEC)
+   Mem peak: 1.7M
+        CPU: 3ms
+
+Dec 25 18:40:49 lab systemd[1]: Starting myapp.service - BF-05 practice app...
+Dec 25 18:40:49 lab (myap.sh)[216]: myapp.service: Unable to locate executable '/opt/myapp/myap.sh': No such file or directory
+Dec 25 18:40:49 lab (myap.sh)[216]: myapp.service: Failed at step EXEC spawning /opt/myapp/myap.sh: No such file or directory
+Dec 25 18:40:49 lab systemd[1]: myapp.service: Main process exited, code=exited, status=203/EXEC
+Dec 25 18:40:49 lab systemd[1]: myapp.service: Failed with result 'exit-code'.
+Dec 25 18:40:49 lab systemd[1]: Failed to start myapp.service - BF-05 practice app.
+[exit 3]
+$ systemctl daemon-reload
+[exit 0]
+$ systemctl status myapp --no-pager
+× myapp.service - BF-05 practice app
+     Loaded: loaded (/etc/systemd/system/myapp.service; disabled; preset: enabled)
+     Active: failed (Result: exit-code) since Fri 2026-12-25 18:40:49 UTC; 81ms ago
+ Invocation: 91d5e0503a584757bfdf1da147da51d2
+   Main PID: 216 (code=exited, status=203/EXEC)
+   Mem peak: 1.7M
+        CPU: 3ms
+
+Dec 25 18:40:49 lab systemd[1]: Starting myapp.service - BF-05 practice app...
+Dec 25 18:40:49 lab (myap.sh)[216]: myapp.service: Unable to locate executable '/opt/myapp/myap.sh': No such file or directory
+Dec 25 18:40:49 lab (myap.sh)[216]: myapp.service: Failed at step EXEC spawning /opt/myapp/myap.sh: No such file or directory
+Dec 25 18:40:49 lab systemd[1]: myapp.service: Main process exited, code=exited, status=203/EXEC
+Dec 25 18:40:49 lab systemd[1]: myapp.service: Failed with result 'exit-code'.
+Dec 25 18:40:49 lab systemd[1]: Failed to start myapp.service - BF-05 practice app.
+[exit 3]
+$ systemctl start myapp
+[exit 0]
+$ systemctl is-active myapp
+active
+[exit 0]
+# part 2
+## 203/EXEC, not executable
+$ systemctl restart myapp
+Job for myapp.service failed because the control process exited with error code.
+See "systemctl status myapp.service" and "journalctl -xeu myapp.service" for details.
+[exit 1]
+$ journalctl -u myapp -n 6 --no-pager
+Dec 25 18:40:49 lab systemd[1]: Starting myapp.service - BF-05 practice app...
+Dec 25 18:40:49 lab (myapp.sh)[276]: myapp.service: Unable to locate executable '/opt/myapp/myapp.sh': Permission denied
+Dec 25 18:40:49 lab (myapp.sh)[276]: myapp.service: Failed at step EXEC spawning /opt/myapp/myapp.sh: Permission denied
+Dec 25 18:40:49 lab systemd[1]: myapp.service: Main process exited, code=exited, status=203/EXEC
+Dec 25 18:40:49 lab systemd[1]: myapp.service: Failed with result 'exit-code'.
+Dec 25 18:40:49 lab systemd[1]: Failed to start myapp.service - BF-05 practice app.
+[exit 0]
+## 203/EXEC, missing or no interpreter
+$ systemctl restart myapp
+Job for myapp.service failed because the control process exited with error code.
+See "systemctl status myapp.service" and "journalctl -xeu myapp.service" for details.
+[exit 1]
+$ journalctl -u myapp -n 6 --no-pager
+Dec 25 18:40:50 lab systemd[1]: Starting myapp.service - BF-05 practice app...
+Dec 25 18:40:50 lab (bad.sh)[331]: myapp.service: Failed to execute /opt/myapp/bad.sh: No such file or directory
+Dec 25 18:40:50 lab (bad.sh)[331]: myapp.service: Failed at step EXEC spawning /opt/myapp/bad.sh: No such file or directory
+Dec 25 18:40:50 lab systemd[1]: myapp.service: Main process exited, code=exited, status=203/EXEC
+Dec 25 18:40:50 lab systemd[1]: myapp.service: Failed with result 'exit-code'.
+Dec 25 18:40:50 lab systemd[1]: Failed to start myapp.service - BF-05 practice app.
+[exit 0]
+$ systemctl restart myapp
+Job for myapp.service failed because the control process exited with error code.
+See "systemctl status myapp.service" and "journalctl -xeu myapp.service" for details.
+[exit 1]
+$ journalctl -u myapp -n 6 --no-pager
+Dec 25 18:40:50 lab systemd[1]: Starting myapp.service - BF-05 practice app...
+Dec 25 18:40:50 lab (thout.sh)[357]: myapp.service: Failed to execute /opt/myapp/without.sh: Exec format error
+Dec 25 18:40:50 lab (thout.sh)[357]: myapp.service: Failed at step EXEC spawning /opt/myapp/without.sh: Exec format error
+Dec 25 18:40:50 lab systemd[1]: myapp.service: Main process exited, code=exited, status=203/EXEC
+Dec 25 18:40:50 lab systemd[1]: myapp.service: Failed with result 'exit-code'.
+Dec 25 18:40:50 lab systemd[1]: Failed to start myapp.service - BF-05 practice app.
+[exit 0]
+## 200/CHDIR
+$ systemctl restart myapp
+Job for myapp.service failed because the control process exited with error code.
+See "systemctl status myapp.service" and "journalctl -xeu myapp.service" for details.
+[exit 1]
+$ systemctl show myapp -p Result -p ExecMainStatus -p ExecMainCode -p ActiveState -p SubState -p NeedDaemonReload -p LoadState -p FragmentPath
+Result=exit-code
+ExecMainCode=1
+ExecMainStatus=200
+LoadState=loaded
+ActiveState=failed
+SubState=failed
+FragmentPath=/etc/systemd/system/myapp.service
+NeedDaemonReload=no
+[exit 0]
+$ systemctl status myapp --no-pager
+× myapp.service - BF-05 practice app
+     Loaded: loaded (/etc/systemd/system/myapp.service; disabled; preset: enabled)
+     Active: failed (Result: exit-code) since Fri 2026-12-25 18:40:51 UTC; 13ms ago
+   Duration: 502ms
+ Invocation: e695d277c7e84f04b145d238815bc215
+    Process: 411 ExecStart=/opt/myapp/myapp.sh (code=exited, status=200/CHDIR)
+   Main PID: 411 (code=exited, status=200/CHDIR)
+   Mem peak: 1.7M
+        CPU: 4ms
+
+Dec 25 18:40:51 lab systemd[1]: Starting myapp.service - BF-05 practice app...
+Dec 25 18:40:51 lab (myapp.sh)[411]: myapp.service: Changing to the requested working directory failed: No such file or directory
+Dec 25 18:40:51 lab (myapp.sh)[411]: myapp.service: Failed at step CHDIR spawning /opt/myapp/myapp.sh: No such file or directory
+Dec 25 18:40:51 lab systemd[1]: myapp.service: Main process exited, code=exited, status=200/CHDIR
+Dec 25 18:40:51 lab systemd[1]: myapp.service: Failed with result 'exit-code'.
+Dec 25 18:40:51 lab systemd[1]: Failed to start myapp.service - BF-05 practice app.
+[exit 3]
+$ systemd-analyze verify /etc/systemd/system/myapp.service
+[exit 0]
+## 217/USER
+$ systemctl restart myapp
+Job for myapp.service failed because the control process exited with error code.
+See "systemctl status myapp.service" and "journalctl -xeu myapp.service" for details.
+[exit 1]
+$ systemctl show myapp -p Result -p ExecMainStatus -p ExecMainCode -p ActiveState -p SubState -p NeedDaemonReload -p LoadState -p FragmentPath
+Result=exit-code
+ExecMainCode=1
+ExecMainStatus=217
+LoadState=loaded
+ActiveState=failed
+SubState=failed
+FragmentPath=/etc/systemd/system/myapp.service
+NeedDaemonReload=no
+[exit 0]
+$ systemctl status myapp --no-pager
+× myapp.service - BF-05 practice app
+     Loaded: loaded (/etc/systemd/system/myapp.service; disabled; preset: enabled)
+     Active: failed (Result: exit-code) since Fri 2026-12-25 18:40:51 UTC; 11ms ago
+   Duration: 480ms
+ Invocation: 6bfb285ec12b49fda6efddbf943bb0c3
+    Process: 467 ExecStart=/opt/myapp/myapp.sh (code=exited, status=217/USER)
+   Main PID: 467 (code=exited, status=217/USER)
+   Mem peak: 1.7M
+        CPU: 3ms
+
+Dec 25 18:40:51 lab systemd[1]: Starting myapp.service - BF-05 practice app...
+Dec 25 18:40:51 lab (myapp.sh)[467]: myapp.service: Failed to determine user credentials: No such process
+Dec 25 18:40:51 lab (myapp.sh)[467]: myapp.service: Failed at step USER spawning /opt/myapp/myapp.sh: No such process
+Dec 25 18:40:51 lab systemd[1]: myapp.service: Main process exited, code=exited, status=217/USER
+Dec 25 18:40:51 lab systemd[1]: myapp.service: Failed with result 'exit-code'.
+Dec 25 18:40:51 lab systemd[1]: Failed to start myapp.service - BF-05 practice app.
+[exit 3]
+$ systemd-analyze verify /etc/systemd/system/myapp.service
+[exit 0]
+# part 3
+## 1/FAILURE
+$ systemctl restart myapp
+[exit 0]
+$ systemctl status myapp --no-pager
+× myapp.service - BF-05 practice app
+     Loaded: loaded (/etc/systemd/system/myapp.service; disabled; preset: enabled)
+     Active: failed (Result: exit-code) since Fri 2026-12-25 18:40:52 UTC; 411ms ago
+   Duration: 2ms
+ Invocation: 413eb9b9d3eb4be499e3b3e0ade8c22a
+    Process: 500 ExecStart=/opt/myapp/myapp.sh (code=exited, status=1/FAILURE)
+   Main PID: 500 (code=exited, status=1/FAILURE)
+   Mem peak: 1.7M
+        CPU: 8ms
+
+Dec 25 18:40:52 lab systemd[1]: Starting myapp.service - BF-05 practice app...
+Dec 25 18:40:52 lab systemd[1]: Started myapp.service - BF-05 practice app.
+Dec 25 18:40:52 lab myapp.sh[500]: ERROR: cannot read /opt/myapp/myapp.conf
+Dec 25 18:40:52 lab systemd[1]: myapp.service: Main process exited, code=exited, status=1/FAILURE
+Dec 25 18:40:52 lab systemd[1]: myapp.service: Failed with result 'exit-code'.
+[exit 3]
+$ systemctl show myapp -p Result -p ExecMainStatus -p ExecMainCode -p ActiveState -p SubState -p NeedDaemonReload -p LoadState -p FragmentPath
+Result=exit-code
+ExecMainCode=1
+ExecMainStatus=1
+LoadState=loaded
+ActiveState=failed
+SubState=failed
+FragmentPath=/etc/systemd/system/myapp.service
+NeedDaemonReload=no
+[exit 0]
+## start limit after failures
+$ systemctl start myapp
+Job for myapp.service failed because the control process exited with error code.
+See "systemctl status myapp.service" and "journalctl -xeu myapp.service" for details.
+[exit 1]
+$ systemctl status myapp --no-pager
+× myapp.service - BF-05 practice app
+     Loaded: loaded (/etc/systemd/system/myapp.service; disabled; preset: enabled)
+     Active: failed (Result: exit-code) since Fri 2026-12-25 18:40:53 UTC; 833ms ago
+   Duration: 3ms
+ Invocation: c41021146449469399018dc5fd4d37d5
+    Process: 514 ExecStart=/opt/myapp/myapp.sh (code=exited, status=1/FAILURE)
+   Main PID: 514 (code=exited, status=1/FAILURE)
+
+Dec 25 18:40:53 lab systemd[1]: Started myapp.service - BF-05 practice app.
+Dec 25 18:40:53 lab myapp.sh[514]: ERROR: cannot read /opt/myapp/myapp.conf
+Dec 25 18:40:53 lab systemd[1]: myapp.service: Main process exited, code=exited, status=1/FAILURE
+Dec 25 18:40:53 lab systemd[1]: myapp.service: Failed with result 'exit-code'.
+Dec 25 18:40:54 lab systemd[1]: myapp.service: Start request repeated too quickly.
+Dec 25 18:40:54 lab systemd[1]: myapp.service: Failed with result 'exit-code'.
+Dec 25 18:40:54 lab systemd[1]: Failed to start myapp.service - BF-05 practice app.
+Dec 25 18:40:54 lab systemd[1]: myapp.service: Start request repeated too quickly.
+Dec 25 18:40:54 lab systemd[1]: myapp.service: Failed with result 'exit-code'.
+Dec 25 18:40:54 lab systemd[1]: Failed to start myapp.service - BF-05 practice app.
+[exit 3]
+$ systemctl reset-failed myapp
+[exit 0]
+$ systemctl reset-failed myapp
+Failed to reset failed state of unit myapp.service: Unit myapp.service not loaded.
+[exit 1]
+$ systemctl show myapp -p Result -p ExecMainStatus -p ExecMainCode -p ActiveState -p SubState -p NeedDaemonReload -p LoadState -p FragmentPath
+Result=success
+ExecMainCode=0
+ExecMainStatus=0
+LoadState=loaded
+ActiveState=inactive
+SubState=dead
+FragmentPath=/etc/systemd/system/myapp.service
+NeedDaemonReload=no
+[exit 0]
+## start limit of a healthy service
+$ systemctl restart myapp
+Job for myapp.service failed because start of the service was attempted too often.
+See "systemctl status myapp.service" and "journalctl -xeu myapp.service" for details.
+To force a start use "systemctl reset-failed myapp.service"
+followed by "systemctl start myapp.service" again.
+[exit 1]
+$ systemctl status myapp --no-pager
+× myapp.service - BF-05 practice app
+     Loaded: loaded (/etc/systemd/system/myapp.service; disabled; preset: enabled)
+     Active: failed (Result: start-limit-hit) since Fri 2026-12-25 18:40:56 UTC; 11ms ago
+   Duration: 411ms
+ Invocation: 24cb126165e944dd9da6d4d2452f5ad3
+    Process: 567 ExecStart=/opt/myapp/myapp.sh (code=killed, signal=TERM)
+   Main PID: 567 (code=killed, signal=TERM)
+
+Dec 25 18:40:56 lab systemd[1]: Starting myapp.service - BF-05 practice app...
+Dec 25 18:40:56 lab systemd[1]: Started myapp.service - BF-05 practice app.
+Dec 25 18:40:56 lab myapp.sh[567]: myapp started: hello
+Dec 25 18:40:56 lab systemd[1]: Stopping myapp.service - BF-05 practice app...
+Dec 25 18:40:56 lab systemd[1]: myapp.service: Deactivated successfully.
+Dec 25 18:40:56 lab systemd[1]: Stopped myapp.service - BF-05 practice app.
+Dec 25 18:40:56 lab systemd[1]: myapp.service: Start request repeated too quickly.
+Dec 25 18:40:56 lab systemd[1]: myapp.service: Failed with result 'start-limit-hit'.
+Dec 25 18:40:56 lab systemd[1]: Failed to start myapp.service - BF-05 practice app.
+[exit 3]
+$ systemctl start myapp
+Job for myapp.service failed because start of the service was attempted too often.
+See "systemctl status myapp.service" and "journalctl -xeu myapp.service" for details.
+To force a start use "systemctl reset-failed myapp.service"
+followed by "systemctl start myapp.service" again.
+[exit 1]
+$ journalctl -u myapp -n 3 -x --no-pager
+Dec 25 18:40:56 lab systemd[1]: myapp.service: Start request repeated too quickly.
+Dec 25 18:40:56 lab systemd[1]: myapp.service: Failed with result 'start-limit-hit'.
+░░ Subject: Unit failed
+░░ Defined-By: systemd
+░░ Support: https://www.debian.org/support
+░░ 
+░░ The unit myapp.service has entered the 'failed' state with result 'start-limit-hit'.
+Dec 25 18:40:56 lab systemd[1]: Failed to start myapp.service - BF-05 practice app.
+░░ Subject: A start job for unit myapp.service has failed
+░░ Defined-By: systemd
+░░ Support: https://www.debian.org/support
+░░ 
+░░ A start job for unit myapp.service has finished with a failure.
+░░ 
+░░ The job identifier is 1714 and the job result is failed.
+[exit 0]
+$ systemctl reset-failed
+[exit 0]
+## reset-failed without a name also resets the counts of healthy services
+$ systemctl reset-failed
+[exit 0]
+$ systemctl restart myapp
+[exit 0]
+# part 4
+## enabled units stay in memory
+$ systemctl enable myapp
+Created symlink '/etc/systemd/system/multi-user.target.wants/myapp.service' → '/etc/systemd/system/myapp.service'.
+[exit 0]
+$ systemctl enable myapp
+[exit 0]
+$ systemctl is-enabled myapp
+enabled
+[exit 0]
+$ systemctl stop myapp
+[exit 0]
+$ systemctl status myapp --no-pager
+○ myapp.service - BF-05 practice app
+     Loaded: loaded (/etc/systemd/system/myapp.service; enabled; preset: enabled)
+     Active: inactive (dead) since Fri 2026-12-25 18:40:58 UTC; 6ms ago
+   Duration: 553ms
+ Invocation: 61b2a5c01e164e4f9af23fd9f5fdd6b9
+    Process: 648 ExecStart=/opt/myapp/myapp.sh (code=killed, signal=TERM)
+   Main PID: 648 (code=killed, signal=TERM)
+   Mem peak: 1.7M
+        CPU: 5ms
+
+Dec 25 18:40:57 lab systemd[1]: Starting myapp.service - BF-05 practice app...
+Dec 25 18:40:57 lab systemd[1]: Started myapp.service - BF-05 practice app.
+Dec 25 18:40:57 lab myapp.sh[648]: myapp started: hello
+Dec 25 18:40:58 lab systemd[1]: Stopping myapp.service - BF-05 practice app...
+Dec 25 18:40:58 lab systemd[1]: myapp.service: Deactivated successfully.
+Dec 25 18:40:58 lab systemd[1]: Stopped myapp.service - BF-05 practice app.
+[exit 3]
+$ systemctl start myapp
+Warning: The unit file, source configuration file or drop-ins of myapp.service changed on disk. Run 'systemctl daemon-reload' to reload units.
+[exit 0]
+$ systemctl disable --now myapp
+Removed '/etc/systemd/system/multi-user.target.wants/myapp.service'.
+[exit 0]
+## Type=simple reports success too early
+$ systemctl start myapp
+[exit 0]
+$ systemctl status myapp --no-pager
+× myapp.service - BF-05 practice app
+     Loaded: loaded (/etc/systemd/system/myapp.service; disabled; preset: enabled)
+     Active: failed (Result: exit-code) since Fri 2026-12-25 18:40:58 UTC; 404ms ago
+   Duration: 12ms
+ Invocation: aad4dfc84a0e43e5827a16d945c9ebbc
+    Process: 746 ExecStart=/opt/myapp/myap.sh (code=exited, status=203/EXEC)
+   Main PID: 746 (code=exited, status=203/EXEC)
+   Mem peak: 1.7M
+        CPU: 4ms
+
+Dec 25 18:40:58 lab systemd[1]: Started myapp.service - BF-05 practice app.
+Dec 25 18:40:58 lab (myap.sh)[746]: myapp.service: Unable to locate executable '/opt/myapp/myap.sh': No such file or directory
+Dec 25 18:40:58 lab (myap.sh)[746]: myapp.service: Failed at step EXEC spawning /opt/myapp/myap.sh: No such file or directory
+Dec 25 18:40:58 lab systemd[1]: myapp.service: Main process exited, code=exited, status=203/EXEC
+Dec 25 18:40:58 lab systemd[1]: myapp.service: Failed with result 'exit-code'.
+[exit 3]
+## killed
+$ kill -9 $(systemctl show myapp -P MainPID)
+[exit 0]
+$ systemctl status myapp --no-pager
+× myapp.service - BF-05 practice app
+     Loaded: loaded (/etc/systemd/system/myapp.service; disabled; preset: enabled)
+     Active: failed (Result: signal) since Fri 2026-12-25 18:40:59 UTC; 411ms ago
+   Duration: 425ms
+ Invocation: af7239c1dcca4ea294888ebff4178643
+    Process: 773 ExecStart=/opt/myapp/myapp.sh (code=killed, signal=KILL)
+   Main PID: 773 (code=killed, signal=KILL)
+   Mem peak: 1.7M
+        CPU: 6ms
+
+Dec 25 18:40:59 lab systemd[1]: Starting myapp.service - BF-05 practice app...
+Dec 25 18:40:59 lab systemd[1]: Started myapp.service - BF-05 practice app.
+Dec 25 18:40:59 lab myapp.sh[773]: myapp started: hello
+Dec 25 18:40:59 lab systemd[1]: myapp.service: Main process exited, code=killed, status=9/KILL
+Dec 25 18:40:59 lab systemd[1]: myapp.service: Failed with result 'signal'.
+[exit 3]
+## exits by itself
+$ systemctl start myapp
+[exit 0]
+$ journalctl -u myapp -n 4 --no-pager
+Dec 25 18:41:00 lab systemd[1]: Starting myapp.service - BF-05 practice app...
+Dec 25 18:41:00 lab systemd[1]: Started myapp.service - BF-05 practice app.
+Dec 25 18:41:00 lab sh[833]: out
+Dec 25 18:41:00 lab systemd[1]: myapp.service: Deactivated successfully.
+[exit 0]
+## settings systemd refuses
+$ systemctl start myapp
+Failed to start myapp.service: Unit myapp.service has a bad unit file setting.
+See system logs and 'systemctl status myapp.service' for details.
+[exit 1]
+$ journalctl -u myapp -n 2 --no-pager
+Dec 25 18:41:01 lab systemd[1]: /etc/systemd/system/myapp.service:8: Neither a valid executable name nor an absolute path: opt/x
+Dec 25 18:41:01 lab systemd[1]: myapp.service: Unit configuration has fatal error, unit will not be started.
+[exit 0]
+$ systemd-analyze verify /etc/systemd/system/myapp.service
+/etc/systemd/system/myapp.service:8: Neither a valid executable name nor an absolute path: opt/x
+myapp.service: Unit configuration has fatal error, unit will not be started.
+Unit myapp.service has a bad unit file setting.
+[exit 1]
+$ systemctl start myapp
+Failed to start myapp.service: Unit myapp.service has a bad unit file setting.
+See system logs and 'systemctl status myapp.service' for details.
+[exit 1]
+$ journalctl -u myapp -n 1 --no-pager
+Dec 25 18:41:01 lab systemd[1]: myapp.service: Service has no ExecStart=, ExecStop=, or SuccessAction=. Refusing.
+[exit 0]
+$ systemctl show myapp -p LoadState
+LoadState=bad-setting
+[exit 0]
+$ systemd-analyze verify /etc/systemd/system/myapp.service
+myapp.service: Service has no ExecStart=, ExecStop=, or SuccessAction=. Refusing.
+Unit myapp.service has a bad unit file setting.
+[exit 1]
+$ systemctl is-enabled myapp
+static
+[exit 0]
+$ systemctl enable myapp
+The unit files have no installation config (WantedBy=, RequiredBy=, UpheldBy=,
+Also=, or Alias= settings in the [Install] section, and DefaultInstance= for
+template units). This means they are not meant to be enabled or disabled using systemctl.
+ 
+Possible reasons for having these kinds of units are:
+• A unit may be statically enabled by being symlinked from another unit's
+  .wants/, .requires/, or .upholds/ directory.
+• A unit's purpose may be to act as a helper for some other unit which has
+  a requirement dependency on it.
+• A unit may be started when needed via activation (socket, path, timer,
+  D-Bus, udev, scripted systemctl call, ...).
+• In case of template units, the unit is meant to be enabled with some
+  instance name specified.
+[exit 0]
+## the unit file is deleted
+$ systemctl start myapp
+Warning: The unit file, source configuration file or drop-ins of myapp.service changed on disk. Run 'systemctl daemon-reload' to reload units.
+Job for myapp.service failed because the control process exited with error code.
+See "systemctl status myapp.service" and "journalctl -xeu myapp.service" for details.
+[exit 1]
+$ systemctl cat myapp
+# Warning: myapp.service changed on disk, the version systemd has loaded is outdated.
+# This output shows the current version of the unit's original fragment and drop-in files.
+# If fragments or drop-ins were added or removed, they are not properly reflected in this output.
+# Run 'systemctl daemon-reload' to reload units.
+Failed to cat /etc/systemd/system/myapp.service: No such file or directory
+[exit 1]
+$ systemctl daemon-reload
+[exit 0]
+$ systemctl status myapp --no-pager -n 0
+× myapp.service
+     Loaded: not-found (Reason: Unit myapp.service not found.)
+     Active: failed (Result: exit-code) since Fri 2026-12-25 18:41:01 UTC; 69ms ago
+   Duration: 491ms
+ Invocation: cdb467c75bc34700b502c4c41a4719b7
+   Main PID: 982 (code=exited, status=203/EXEC)
+   Mem peak: 1.7M
+        CPU: 3ms
+[exit 3]
+$ systemctl start myapp
+Failed to start myapp.service: Unit myapp.service not found.
+[exit 5]
+$ systemctl --failed --no-pager
+  UNIT          LOAD      ACTIVE SUB    DESCRIPTION
+● myapp.service not-found failed failed myapp.service
+
+Legend: LOAD   → Reflects whether the unit definition was properly loaded.
+        ACTIVE → The high-level unit activation state, i.e. generalization of SUB.
+        SUB    → The low-level unit activation state, values depend on unit type.
+
+1 loaded units listed.
+[exit 0]
+$ systemctl reset-failed myapp
+[exit 0]
+$ systemctl status myapp
+Unit myapp.service could not be found.
+[exit 4]
+# part 5
+## an enabled unit keeps its old configuration after reset-failed
+$ systemctl show myapp -p ExecStart -p StateChangeTimestamp -p NeedDaemonReload -p ExecMainStatus
+ExecMainStatus=0
+ExecStart={ path=/opt/myapp/myapp.sh ; argv[]=/opt/myapp/myapp.sh ; ignore_errors=no ; start_time=[Fri 2026-12-25 18:41:02 UTC] ; stop_time=[n/a] ; pid=1032 ; code=(null) ; status=0/0 }
+StateChangeTimestamp=Fri 2026-12-25 18:41:02 UTC
+NeedDaemonReload=no
+[exit 0]
+$ systemctl show myapp -p ExecStart -p StateChangeTimestamp -p NeedDaemonReload -p ExecMainStatus
+ExecMainStatus=0
+ExecStart={ path=/opt/myapp/myap.sh ; argv[]=/opt/myapp/myap.sh ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }
+StateChangeTimestamp=Fri 2026-12-25 18:41:02 UTC
+NeedDaemonReload=no
+[exit 0]
+$ systemctl reset-failed myapp
+[exit 0]
+$ systemctl status myapp --no-pager
+Warning: The unit file, source configuration file or drop-ins of myapp.service changed on disk. Run 'systemctl daemon-reload' to reload units.
+○ myapp.service - BF-05 practice app
+     Loaded: loaded (/etc/systemd/system/myapp.service; enabled; preset: enabled)
+     Active: inactive (dead) since Fri 2026-12-25 18:41:02 UTC; 11ms ago
+   Duration: 568ms
+ Invocation: 224fda5e914f4655b6717880513a5ea5
+    Process: 1082 ExecStart=/opt/myapp/myap.sh (code=exited, status=203/EXEC)
+   Main PID: 1082 (code=exited, status=203/EXEC)
+   Mem peak: 1.7M
+        CPU: 4ms
+
+Dec 25 18:41:02 lab systemd[1]: Starting myapp.service - BF-05 practice app...
+Dec 25 18:41:02 lab (myap.sh)[1082]: myapp.service: Unable to locate executable '/opt/myapp/myap.sh': No such file or directory
+Dec 25 18:41:02 lab (myap.sh)[1082]: myapp.service: Failed at step EXEC spawning /opt/myapp/myap.sh: No such file or directory
+Dec 25 18:41:02 lab systemd[1]: myapp.service: Main process exited, code=exited, status=203/EXEC
+Dec 25 18:41:02 lab systemd[1]: myapp.service: Failed with result 'exit-code'.
+Dec 25 18:41:02 lab systemd[1]: Failed to start myapp.service - BF-05 practice app.
+[exit 3]
+$ systemctl show myapp -p ExecStart -p StateChangeTimestamp -p NeedDaemonReload -p ExecMainStatus
+ExecMainStatus=203
+ExecStart={ path=/opt/myapp/myap.sh ; argv[]=/opt/myapp/myap.sh ; ignore_errors=no ; start_time=[Fri 2026-12-25 18:41:02 UTC] ; stop_time=[Fri 2026-12-25 18:41:02 UTC] ; pid=1082 ; code=exited ; status=203 }
+StateChangeTimestamp=Fri 2026-12-25 18:41:02 UTC
+NeedDaemonReload=yes
+[exit 0]
+$ systemctl start myapp
+Warning: The unit file, source configuration file or drop-ins of myapp.service changed on disk. Run 'systemctl daemon-reload' to reload units.
+Job for myapp.service failed because the control process exited with error code.
+See "systemctl status myapp.service" and "journalctl -xeu myapp.service" for details.
+[exit 1]
+$ systemctl stop myapp
+Warning: The unit file, source configuration file or drop-ins of myapp.service changed on disk. Run 'systemctl daemon-reload' to reload units.
+[exit 0]
+$ systemctl enable myapp
+[exit 0]
+$ systemctl show myapp -p ExecStart -p StateChangeTimestamp -p NeedDaemonReload -p ExecMainStatus
+ExecMainStatus=203
+ExecStart={ path=/opt/myapp/myapp.sh ; argv[]=/opt/myapp/myapp.sh ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }
+StateChangeTimestamp=Fri 2026-12-25 18:41:02 UTC
+NeedDaemonReload=no
+[exit 0]
+$ systemctl reset-failed
+[exit 0]
+$ systemctl list-units --all "my*" --no-pager
+  UNIT          LOAD   ACTIVE   SUB  DESCRIPTION
+  myapp.service loaded inactive dead BF-05 practice app
+
+Legend: LOAD   → Reflects whether the unit definition was properly loaded.
+        ACTIVE → The high-level unit activation state, i.e. generalization of SUB.
+        SUB    → The low-level unit activation state, values depend on unit type.
+
+1 loaded units listed.
+To show all installed unit files use 'systemctl list-unit-files'.
+[exit 0]
+$ systemctl start myapp
+[exit 0]
+$ systemctl disable myapp
+Removed '/etc/systemd/system/multi-user.target.wants/myapp.service'.
+[exit 0]
+$ systemctl disable myapp
+[exit 0]
+$ systemctl show myapp -P NeedDaemonReload
+no
+[exit 0]
+$ systemctl stop myapp
+[exit 0]
+$ systemctl list-units --all "my*" --no-pager
+  UNIT LOAD ACTIVE SUB DESCRIPTION
+
+0 loaded units listed.
+To show all installed unit files use 'systemctl list-unit-files'.
+[exit 0]
+## more settings systemd refuses
+$ systemctl daemon-reload
+[exit 0]
+$ systemctl status myapp --no-pager
+● myapp.service - BF-05 practice app
+     Loaded: bad-setting (Reason: Unit myapp.service has a bad unit file setting.)
+     Active: active (running) since Fri 2026-12-25 18:41:03 UTC; 494ms ago
+ Invocation: 2cc746c3ac8d4094873926bb6ff47a0a
+   Main PID: 1186 (bash)
+      Tasks: 2 (limit: 9444)
+     Memory: 548K (peak: 1.7M)
+        CPU: 5ms
+     CGroup: /system.slice/myapp.service
+             ├─1186 bash /opt/myapp/myapp.sh
+             └─1188 sleep 30
+
+Dec 25 18:41:03 lab systemd[1]: Starting myapp.service - BF-05 practice app...
+Dec 25 18:41:03 lab systemd[1]: Started myapp.service - BF-05 practice app.
+Dec 25 18:41:03 lab myapp.sh[1186]: myapp started: hello
+Dec 25 18:41:03 lab systemd[1]: myapp.service: Service has more than one ExecStart= setting, which is only allowed for Type=oneshot services. Refusing.
+[exit 0]
+$ systemctl restart myapp
+Failed to restart myapp.service: Unit myapp.service has a bad unit file setting.
+See system logs and 'systemctl status myapp.service' for details.
+[exit 1]
+$ systemctl list-units "my*" --no-pager
+  UNIT          LOAD        ACTIVE SUB     DESCRIPTION
+● myapp.service bad-setting active running BF-05 practice app
+
+Legend: LOAD   → Reflects whether the unit definition was properly loaded.
+        ACTIVE → The high-level unit activation state, i.e. generalization of SUB.
+        SUB    → The low-level unit activation state, values depend on unit type.
+
+1 loaded units listed. Pass --all to see loaded but inactive units, too.
+To show all installed unit files use 'systemctl list-unit-files'.
+[exit 0]
+$ systemd-analyze verify /etc/systemd/system/myapp.service
+myapp.service: Service has more than one ExecStart= setting, which is only allowed for Type=oneshot services. Refusing.
+Unit myapp.service has a bad unit file setting.
+[exit 1]
+$ systemctl start myapp
+Failed to start myapp.service: Unit myapp.service has a bad unit file setting.
+See system logs and 'systemctl status myapp.service' for details.
+[exit 1]
+$ systemctl restart myapp
+Failed to restart myapp.service: Unit myapp.service has a bad unit file setting.
+See system logs and 'systemctl status myapp.service' for details.
+[exit 1]
+$ journalctl -u myapp -n 2 --no-pager
+Dec 25 18:41:04 lab systemd[1]: /etc/systemd/system/myapp.service:7: WorkingDirectory= path is not absolute: opt/myapp
+Dec 25 18:41:04 lab systemd[1]: myapp.service: Unit configuration has fatal error, unit will not be started.
+[exit 0]
+$ systemd-analyze verify /etc/systemd/system/myapp.service
+/etc/systemd/system/myapp.service:7: WorkingDirectory= path is not absolute: opt/myapp
+myapp.service: Unit configuration has fatal error, unit will not be started.
+Unit myapp.service has a bad unit file setting.
+[exit 1]
+$ journalctl -u myapp -n 2 --no-pager
+Dec 25 18:41:05 lab systemd[1]: Failed to start myapp.service - BF-05 practice app.
+Dec 25 18:41:05 lab systemd[1]: myapp.service: Service has no ExecStart=, ExecStop=, or SuccessAction=. Refusing.
+[exit 0]
+$ systemctl --failed --no-pager
+  UNIT          LOAD        ACTIVE SUB    DESCRIPTION
+● myapp.service bad-setting failed failed BF-05 practice app
+
+Legend: LOAD   → Reflects whether the unit definition was properly loaded.
+        ACTIVE → The high-level unit activation state, i.e. generalization of SUB.
+        SUB    → The low-level unit activation state, values depend on unit type.
+
+1 loaded units listed.
+[exit 0]
+## other programs
+$ systemctl restart myapp
+Job for myapp.service failed because the control process exited with error code.
+See "systemctl status myapp.service" and "journalctl -xeu myapp.service" for details.
+[exit 1]
+$ journalctl -u myapp -n 5 --no-pager
+Dec 25 18:41:05 lab (myapp)[1424]: myapp.service: Unable to locate executable '/opt/myapp': Is a directory
+Dec 25 18:41:05 lab (myapp)[1424]: myapp.service: Failed at step EXEC spawning /opt/myapp: Is a directory
+Dec 25 18:41:05 lab systemd[1]: myapp.service: Main process exited, code=exited, status=203/EXEC
+Dec 25 18:41:05 lab systemd[1]: myapp.service: Failed with result 'exit-code'.
+Dec 25 18:41:05 lab systemd[1]: Failed to start myapp.service - BF-05 practice app.
+[exit 0]
+$ systemd-analyze verify /etc/systemd/system/myapp.service
+myapp.service: Command /opt/myapp is not executable: Is a directory
+[exit 1]
+$ systemctl start myapp
+[exit 0]
+$ systemctl status myapp -n 0 --no-pager
+● myapp.service - BF-05 practice app
+     Loaded: loaded (/etc/systemd/system/myapp.service; disabled; preset: enabled)
+     Active: active (running) since Fri 2026-12-25 18:41:05 UTC; 6ms ago
+ Invocation: daa5a716b79048c59d1d7a69da1ef709
+   Main PID: 1451 (sleep)
+      Tasks: 1 (limit: 9444)
+     Memory: 364K (peak: 1.7M)
+        CPU: 4ms
+     CGroup: /system.slice/myapp.service
+             └─1451 sleep 60
+[exit 0]
+$ systemctl start myapp
+[exit 0]
+$ journalctl -u myapp -n 3 --no-pager
+Dec 25 18:41:05 lab sh[1478]: app-ran
+Dec 25 18:41:05 lab systemd[1]: myapp.service: Main process exited, code=exited, status=203/EXEC
+Dec 25 18:41:05 lab systemd[1]: myapp.service: Failed with result 'exit-code'.
+[exit 0]
+$ systemctl start myapp
+[exit 0]
+$ systemctl status myapp --no-pager
+× myapp.service - BF-05 practice app
+     Loaded: loaded (/etc/systemd/system/myapp.service; disabled; preset: enabled)
+     Active: failed (Result: exit-code) since Fri 2026-12-25 18:41:06 UTC; 410ms ago
+   Duration: 1ms
+ Invocation: d40a683a49d84652b7beb76bad54031b
+    Process: 1505 ExecStart=/bin/sh -c echo app-ran; exit 42 (code=exited, status=42)
+   Main PID: 1505 (code=exited, status=42)
+   Mem peak: 1.7M
+        CPU: 4ms
+
+Dec 25 18:41:06 lab systemd[1]: Starting myapp.service - BF-05 practice app...
+Dec 25 18:41:06 lab systemd[1]: Started myapp.service - BF-05 practice app.
+Dec 25 18:41:06 lab sh[1505]: app-ran
+Dec 25 18:41:06 lab systemd[1]: myapp.service: Main process exited, code=exited, status=42/n/a
+Dec 25 18:41:06 lab systemd[1]: myapp.service: Failed with result 'exit-code'.
+[exit 3]
+## several services in one command
+$ systemctl is-active myapp nosuch
+active
+inactive
+[exit 0]
+$ systemctl is-active nosuch myapp
+inactive
+active
+[exit 0]
+$ systemctl is-failed myapp nosuch
+active
+inactive
+[exit 1]
+$ systemctl is-failed nosuch myapp
+inactive
+active
+[exit 1]
+$ systemctl is-enabled myapp nosuch
+disabled
+not-found
+[exit 1]
+$ systemctl is-enabled nosuch myapp
+not-found
+disabled
+[exit 1]
+$ systemctl daemon-reload extra
+Too many arguments.
+[exit 1]

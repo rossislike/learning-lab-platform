@@ -7,7 +7,8 @@
 // Runs inside a Docker container when `docker` is available — the
 // session-workspace image if it has been built (`npm run image:build`),
 // otherwise node:22-bookworm — or directly on this machine with --local
-// (requires bash, git, node).
+// (requires bash, git, node). Scenarios that run as root change system files,
+// so they only ever run in a container.
 //
 // Usage:
 //   npm run scenarios:smoke                      all scenarios
@@ -20,6 +21,7 @@ import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { relative, resolve } from "node:path";
 import { CatalogError, loadCatalog, projectRoot } from "./scenario-catalog.mjs";
+import { rootContainerArgs } from "./session-container.mjs";
 
 const SESSION_IMAGE = "learning-lab/session-workspace:dev";
 const FALLBACK_IMAGE = "node:22-bookworm";
@@ -155,6 +157,7 @@ class DockerRunner {
   async start() {
     const result = await exec("docker", [
       "run", "-d", "--rm", "--name", this.name,
+      ...rootContainerArgs(this.scenario.manifest),
       "-v", `${this.scenario.scenarioDir}:${CONTAINER_SCENARIO}:ro`,
       "-w", CONTAINER_WORKSPACE,
       this.image, "sleep", "infinity",
@@ -263,13 +266,21 @@ async function main(argv) {
   if (!useDocker && !options.local) {
     console.log("[scenario-smoke] docker not available; running locally");
   }
+  let completed = 0;
   for (const scenario of selected) {
+    const { slug, workspace } = scenario.manifest;
+    if (!useDocker && workspace.user === "root") {
+      if (options.scenarioSlugs.length > 0) fail(`${slug} runs as root and changes system files; it needs docker`);
+      console.log(`[scenario-smoke] SKIPPED ${slug}: it runs as root and changes system files, so it needs docker`);
+      continue;
+    }
     const runner = useDocker
       ? new DockerRunner(scenario, options.keep, image)
       : new LocalRunner(scenario, options.keep);
     await smokeScenario(scenario, runner);
+    completed += 1;
   }
-  console.log(`[scenario-smoke] completed ${selected.length} scenario(s)`);
+  console.log(`[scenario-smoke] completed ${completed} of ${selected.length} scenario(s)`);
 }
 
 try {

@@ -111,6 +111,8 @@ jobs:
           cache-to: type=gha,scope=session-workspace,mode=max
       - name: Drive the agent (terminal scenario)
         run: npm run agent:integration -- --scenario first-commit
+      - name: Drive the agent (root scenario, simulated systemd)
+        run: npm run agent:integration -- --scenario bf-05-service-wont-start
       - name: Drive the agent (react scenario, editor + preview)
         run: npm run agent:integration -- --scenario welcome-message
 

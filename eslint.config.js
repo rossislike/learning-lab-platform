@@ -43,6 +43,7 @@ export default [
     files: [
       "scripts/**/*.mjs",
       "runner/**/*.mjs",
+      "scenarios/**/*.mjs",
       "src/**/*.test.mjs",
       "infra/**/*.mjs",
       "*.config.js",

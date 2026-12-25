@@ -9,6 +9,7 @@
 
 import { spawn } from "node:child_process";
 import { loadCatalog } from "./scenario-catalog.mjs";
+import { rootContainerArgs } from "./session-container.mjs";
 
 const IMAGE = process.env.AGENT_IMAGE ?? "learning-lab/session-workspace:dev";
 const READY_TIMEOUT_MS = Number(process.env.AGENT_READY_TIMEOUT_MS ?? 5 * 60 * 1000);
@@ -103,6 +104,7 @@ async function main(argv) {
 
   const run = await exec("docker", [
     "run", "-d", "--name", name,
+    ...rootContainerArgs(manifest),
     "-p", "127.0.0.1::7000",
     "-p", "127.0.0.1::5173",
     "-v", `${scenario.scenarioDir}:/scenario:ro`,

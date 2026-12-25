@@ -112,6 +112,29 @@ with these variables:
 - For react scenarios, `setup.sh` normally runs the install command and
   `solve` copies `solution/src/` over `workspace/src/`.
 
+### Scenarios that run as root
+
+`"user": "root"` gives the learner uid 0 inside the container and nothing more:
+the pod drops every capability and forbids privilege escalation. Root can
+write to `/etc`, `/opt` and `/usr/local/bin`, but cannot switch users, change
+file owners, read files whose mode shuts it out, or write `/etc/shadow` (which
+is where `useradd` stops). The image has no `sudo`, and `HOME` is `/root`.
+
+The Docker-based checks start these scenarios with the same limits
+(`scripts/session-container.mjs`). `scenarios:smoke` never runs them outside a
+container, because their scripts change system files.
+
+Nothing in a session pod can run systemd, which needs a privileged container.
+`the-way-of-the-serge/bf-05-service-wont-start` brings a simulation instead:
+its `systemd/` directory answers `systemctl`, `journalctl` and
+`systemd-analyze verify` for simple services, and its `setup.sh` installs the
+commands. It must say what real systemd says, so `scripts/lab-systemd.test.mjs`
+replays `scripts/fixtures/lab-systemd/session.sh` against a recording of
+systemd 257. When you teach the simulation something new, add it to that
+session and record it again (the file says how). `setup.sh` runs only where root
+has no capabilities, so it cannot change your own machine. Tell learners that it is a
+simulation, as that scenario's intro does.
+
 ## Markdown
 
 Step files are plain Markdown. Fenced code blocks tagged `bash`, `sh`, `shell`

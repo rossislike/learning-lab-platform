@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 2,
+  "slug": "bf-05-service-wont-start",
+  "area": "the-way-of-the-serge",
+  "kind": "terminal",
+  "title": "BF-05: A Service That Won't Start",
+  "summary": "Run an app under systemd, break its unit, find the exit code that explains the failure, and see why daemon-reload matters.",
+  "difficulty": "medium",
+  "tags": ["linux", "systemd", "break-fix", "troubleshooting"],
+  "status": "active",
+  "displayOrder": 50,
+  "ttlSeconds": 5400,
+  "workspace": { "cwd": "/workspace", "user": "root" },
+  "setup": "scripts/setup.sh",
+  "intro": "intro.md",
+  "finish": "finish.md",
+  "steps": [
+    { "title": "Install the app", "content": "step1.md", "verify": "scripts/step1-verify.sh", "solve": "scripts/step1-solve.sh" },
+    { "title": "Run it as a service", "content": "step2.md", "verify": "scripts/step2-verify.sh", "solve": "scripts/step2-solve.sh" },
+    { "title": "Break it", "content": "step3.md", "verify": "scripts/step3-verify.sh", "solve": "scripts/step3-solve.sh" },
+    { "title": "Diagnose it", "content": "step4.md", "verify": "scripts/step4-verify.sh", "solve": "scripts/step4-solve.sh" },
+    { "title": "Fix the file, and nothing else", "content": "step5.md", "verify": "scripts/step5-verify.sh", "solve": "scripts/step5-solve.sh" },
+    { "title": "Reload systemd", "content": "step6.md", "verify": "scripts/step6-verify.sh", "solve": "scripts/step6-solve.sh" },
+    { "title": "Optional: the other exit codes", "content": "step7.md" }
+  ]
+}
