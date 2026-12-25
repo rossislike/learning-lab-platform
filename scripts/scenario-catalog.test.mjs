@@ -148,6 +148,47 @@ test("loadScenario rejects schema violations, missing files, and kind mismatches
   )
 })
 
+const react = { previewPort: 5173, installCommand: "a", devCommand: "b", testCommand: "c" }
+const reactManifest = { ...baseManifest, kind: "react", react }
+const [step] = baseManifest.steps
+const packageJson = (scripts) => ({ "workspace/package.json": JSON.stringify({ scripts }) })
+
+// Each case changes one valid scenario: [what is wrong, manifest, extra files, error].
+const invalidScenarios = [
+  ["a react scenario without a react block", { ...baseManifest, kind: "react" }, {}, /must define the react block/],
+  ["a terminal scenario with other tabs", { ...baseManifest, tabs: ["terminal", "editor"] }, {}, /may only use the terminal tab/],
+  ["a react block is reported before the tabs", { ...baseManifest, react, tabs: ["editor"] }, {}, /must not define the react block/],
+  ["a missing setup script", { ...baseManifest, setup: "scripts/setup.sh" }, {}, /missing setup script: scripts\/setup\.sh/],
+  ["a missing step setup script", { ...baseManifest, steps: [{ ...step, setup: "scripts/a.sh" }] }, {}, /missing steps\[0\]\.setup/],
+  ["a missing step solve script", { ...baseManifest, steps: [{ ...step, solve: "scripts/a.sh" }] }, {}, /missing steps\[0\]\.solve/],
+  ["two steps with the same content", { ...baseManifest, steps: [step, step] }, {}, /steps\[1\] reuses step1\.md/],
+  ["empty markdown", baseManifest, { "finish.md": " \n" }, /finish is empty: finish\.md/],
+  ["a directory in place of a file", { ...baseManifest, intro: "folder.md" }, { "folder.md/a": "" }, /intro is not a file: folder\.md/],
+  ["a workspace without package.json", reactManifest, { "workspace/a.js": "" }, /must contain package\.json/],
+  ["a workspace without a dev script", reactManifest, packageJson({ test: "vitest" }), /must define scripts\.dev/],
+  ["a workspace without a test script", reactManifest, packageJson({ dev: "vite" }), /must define scripts\.test/],
+]
+for (const [problem, manifest, extraFiles, message] of invalidScenarios) {
+  test(`loadScenario rejects an invalid scenario: ${problem}`, async () => {
+    const files = {
+      "manifest.json": JSON.stringify(manifest),
+      "intro.md": "hi",
+      "finish.md": "bye",
+      "step1.md": "do it",
+      "scripts/step1-verify.sh": "exit 0",
+      ...extraFiles,
+    }
+    await withScenario(files, (manifestPath) =>
+      assert.rejects(loadScenario(manifestPath), (error) => {
+        assert.ok(error instanceof CatalogError)
+        assert.match(error.message, /^\[scenario-catalog\] /)
+        assert.match(error.message, message)
+        return true
+      }),
+    )
+  })
+}
+
 async function withCatalog(files, run) {
   const root = await mkdtemp(resolve(tmpdir(), "llp-catalog-root-"))
   try {
@@ -250,6 +291,7 @@ test("loadCatalog skips areas and scenarios of which only generated files are le
     "linux/removed/workspace/node_modules/pkg/index.js": "",
     "linux/removed/workspace/tsconfig.tsbuildinfo": "",
     "linux/removed/workspace/dist/index.html": "",
+    "linux/removed/workspace/build/index.html": "",
     "react-mid/old-exercise/workspace/vite.config.d.ts": "",
   }
   await withCatalog(leftovers, async (root) => {
@@ -285,7 +327,32 @@ test("loadCatalog rejects missing area.json, mismatched area slugs, and duplicat
       ...scenarioFiles("linux/demo", terminalScenario({ slug: "demo" })),
       ...scenarioFiles("git/demo", terminalScenario({ slug: "demo", area: "git" })),
     },
-    (root) => assert.rejects(loadCatalog(root), /duplicate scenario slug "demo"/),
+    (root) => assert.rejects(loadCatalog(root), /duplicate scenario slug "demo" in \S*git\/demo\/manifest\.json and \S*linux\/demo\/manifest\.json/),
+  )
+})
+
+test("loadCatalog reports the most telling error first when several apply", async () => {
+  // areas are read by name
+  await withCatalog(
+    { "linux/intro.md": "hi", "git/intro.md": "hi" },
+    (root) => assert.rejects(loadCatalog(root), /scenarios\/git\/ has no area\.json/),
+  )
+  // the playground slug in another directory also fails to match that directory's name
+  await withCatalog(
+    {
+      "linux/area.json": linuxArea,
+      ...scenarioFiles("linux/other", terminalScenario({ slug: "linux-playground", displayOrder: 0 })),
+    },
+    (root) => assert.rejects(loadCatalog(root), /must live in scenarios\/linux\/playground\//),
+  )
+  // an ordinary scenario in playground/ also has steps and a display order
+  await withCatalog(
+    {
+      "linux/area.json": linuxArea,
+      ...scenarioFiles("linux/playground", terminalScenario({ slug: "demo", steps: [{ title: "One", content: "step1.md" }] })),
+      "linux/playground/step1.md": "do it",
+    },
+    (root) => assert.rejects(loadCatalog(root), /its slug must be "linux-playground"/),
   )
 })
 
