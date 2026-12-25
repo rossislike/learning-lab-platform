@@ -1,11 +1,12 @@
-import { useCallback, useRef, useState } from "react";
-import { Terminal, type TerminalHandle, type TerminalStatus } from "./Terminal";
+import { useCallback, useState } from "react";
+import { Terminal, type TerminalStatus } from "./Terminal";
 import { editorUrl } from "../lib/gateway";
 import type { AgentSummary } from "../lib/gateway";
 import { framePlaceholder } from "../lib/shellStatus";
 import type { Session } from "../lib/useScenarioSession";
+import type { useWorkspace } from "../lib/useWorkspace";
 
-export type WorkspaceTab = { id: string; kind: "terminal" | "editor" | "preview"; label: string };
+type WorkspaceTab = { id: string; kind: "terminal" | "editor" | "preview"; label: string };
 
 type Props = {
   session: Session | null;
@@ -26,24 +27,6 @@ type Props = {
 const FRAME_SANDBOX = "allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads";
 
 const MAX_TERMINALS = 6;
-
-export type WorkspaceHandle = { run: (command: string) => void };
-
-export function useWorkspace() {
-  const terminals = useRef(new Map<string, TerminalHandle | null>());
-  const [activeId, setActiveId] = useState("terminal-1");
-  const run = useCallback(
-    (command: string) => {
-      const target = activeId.startsWith("terminal-") ? activeId : "terminal-1";
-      const handle = terminals.current.get(target);
-      setActiveId(target);
-      handle?.write(`${command}\n`);
-      handle?.focus();
-    },
-    [activeId]
-  );
-  return { terminals, activeId, setActiveId, run };
-}
 
 export function WorkspacePane({
   session,

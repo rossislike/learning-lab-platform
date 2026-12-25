@@ -2,7 +2,7 @@ import { Link, useParams } from "react-router";
 import { useQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import { InstructionPane } from "../components/InstructionPane";
-import { WorkspacePane, useWorkspace } from "../components/WorkspacePane";
+import { WorkspacePane } from "../components/WorkspacePane";
 import { env } from "../lib/env";
 import { formatCountdown } from "../lib/format";
 import { matchScenario, nextScenario } from "../lib/sessionState";
@@ -10,6 +10,7 @@ import { deriveShellStatus } from "../lib/shellStatus";
 import { stripAnsi } from "../lib/text";
 import { useNow } from "../lib/useNow";
 import { useScenarioSession } from "../lib/useScenarioSession";
+import { useWorkspace } from "../lib/useWorkspace";
 
 /** Route element: a new shell per scenario, so no tab, terminal or step state leaks between scenarios. */
 export function ScenarioPage() {
