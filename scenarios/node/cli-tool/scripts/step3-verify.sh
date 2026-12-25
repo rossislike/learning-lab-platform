@@ -15,3 +15,5 @@ if ! printf '%s' "$stderr" | grep -q "Usage: node greet.js \[name\]"; then
 fi
 named=$(node greet.js Ada 2>&1) || { echo "node greet.js Ada should still succeed."; exit 1; }
 [ "$named" = "Hello, Ada!" ] || { echo "node greet.js Ada should still print 'Hello, Ada!'."; exit 1; }
+plain=$(node greet.js 2>&1) || { echo "node greet.js with no argument should still succeed."; exit 1; }
+[ "$plain" = "Hello, world!" ] || { echo "node greet.js with no argument should still print 'Hello, world!'."; exit 1; }

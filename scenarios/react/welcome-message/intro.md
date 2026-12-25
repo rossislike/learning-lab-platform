@@ -7,4 +7,5 @@ This scenario uses three tabs on the right:
 - **Editor** — VS Code opened on the project.
 - **Preview** — the running Vite app, reloading as you save.
 
-Click **START**. Installing dependencies takes a few seconds.
+Dependencies are already being installed in the background. Click **START** when
+it lights up.

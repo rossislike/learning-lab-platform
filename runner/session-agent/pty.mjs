@@ -10,6 +10,8 @@ import { spawn } from "node:child_process"
 const DEFAULT_COLS = 120
 const DEFAULT_ROWS = 32
 const SCROLLBACK_BYTES = 64 * 1024
+/** How long a shell gets to leave after SIGHUP before it is killed. */
+const HANGUP_GRACE_MS = 1_000
 
 export async function loadPtyBackend({ logger = console } = {}) {
   try {
@@ -25,6 +27,7 @@ export async function loadPtyBackend({ logger = console } = {}) {
 class BaseTerminal {
   constructor() {
     this.listeners = new Set()
+    this.exitListeners = new Set()
     this.scrollback = Buffer.alloc(0)
     this.exited = false
     this.exitCode = null
@@ -32,6 +35,10 @@ class BaseTerminal {
   onData(listener) {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
+  }
+  onExit(listener) {
+    this.exitListeners.add(listener)
+    return () => this.exitListeners.delete(listener)
   }
   _emit(data) {
     const chunk = Buffer.isBuffer(data) ? data : Buffer.from(data)
@@ -45,6 +52,20 @@ class BaseTerminal {
     this.exited = true
     this.exitCode = code
     this._emit(`\r\n[process exited with code ${code}]\r\n`)
+    for (const listener of this.exitListeners) listener()
+  }
+  /**
+   * SIGHUP, then SIGKILL: a shell that is still starting up can miss the
+   * hangup and would outlive the agent. Resolves once the shell is gone; the
+   * process has to stay alive until then for the SIGKILL to be sent.
+   */
+  async kill() {
+    if (this.exited) return
+    const exited = new Promise((resolve) => this.onExit(resolve))
+    this._signal("SIGHUP")
+    const escalation = setTimeout(() => this._signal("SIGKILL"), HANGUP_GRACE_MS)
+    await exited
+    clearTimeout(escalation)
   }
 }
 
@@ -67,8 +88,8 @@ class NodePtyTerminal extends BaseTerminal {
   resize(cols, rows) {
     if (!this.exited && cols > 0 && rows > 0) this.term.resize(cols, rows)
   }
-  kill() {
-    if (!this.exited) this.term.kill()
+  _signal(signal) {
+    this.term.kill(signal)
   }
 }
 
@@ -85,8 +106,8 @@ class PipeTerminal extends BaseTerminal {
     if (!this.exited && this.child.stdin.writable) this.child.stdin.write(data)
   }
   resize() {}
-  kill() {
-    if (!this.exited) this.child.kill("SIGHUP")
+  _signal(signal) {
+    this.child.kill(signal)
   }
 }
 
@@ -128,8 +149,9 @@ export class TerminalManager {
     }))
   }
 
-  killAll() {
-    for (const terminal of this.terminals.values()) terminal.kill()
+  async killAll() {
+    const terminals = [...this.terminals.values()]
     this.terminals.clear()
+    await Promise.all(terminals.map((terminal) => terminal.kill()))
   }
 }

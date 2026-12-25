@@ -338,7 +338,7 @@ export const scenarioSeedData = [
       "user": "learner"
     },
     "setup": "scripts/setup.sh",
-    "intro": "A quick warm-up for the React workspace. The app already runs, but the heading\ntext is wrong. You will fix it and run the checks.\n\nThis scenario uses three tabs on the right:\n\n- **Terminal** — a shell in the project directory.\n- **Editor** — VS Code opened on the project.\n- **Preview** — the running Vite app, reloading as you save.\n\nClick **START**. Installing dependencies takes a few seconds.\n",
+    "intro": "A quick warm-up for the React workspace. The app already runs, but the heading\ntext is wrong. You will fix it and run the checks.\n\nThis scenario uses three tabs on the right:\n\n- **Terminal** — a shell in the project directory.\n- **Editor** — VS Code opened on the project.\n- **Preview** — the running Vite app, reloading as you save.\n\nDependencies are already being installed in the background. Click **START** when\nit lights up.\n",
     "finish": "That is the full loop for every React scenario: edit in the **Editor**, watch\nthe **Preview**, and verify with **NEXT** (or `npm test -- --run` in the\n**Terminal**).\n\nNext, try *Update Button Label* in the same area.\n",
     "steps": [
       {
@@ -394,7 +394,7 @@ export const scenarioSeedData = [
       "user": "learner"
     },
     "setup": "scripts/setup.sh",
-    "intro": "The signup card renders, but its button label is too vague for a user to know\nwhat will happen when they click it. You will give it a clear label.\n\nClick **START** to install dependencies and open the workspace.\n",
+    "intro": "The signup card renders, but its button label is too vague for a user to know\nwhat will happen when they click it. You will give it a clear label.\n\nDependencies are already being installed in the background. Click **START** when\nit lights up.\n",
     "finish": "Small, specific labels make interfaces easier to use. The test checked the\nexact text of the primary action button.\n\nNext: *Add Empty State Message*.\n",
     "steps": [
       {
@@ -450,7 +450,7 @@ export const scenarioSeedData = [
       "user": "learner"
     },
     "setup": "scripts/setup.sh",
-    "intro": "The task list can render items, but when the list is empty it renders nothing\nat all — the user sees a blank area and no guidance. You will add a\nconditional empty-state message.\n\nClick **START** to install dependencies and open the workspace.\n",
+    "intro": "The task list can render items, but when the list is empty it renders nothing\nat all — the user sees a blank area and no guidance. You will add a\nconditional empty-state message.\n\nDependencies are already being installed in the background. Click **START** when\nit lights up.\n",
     "finish": "You used conditional rendering to show different UI depending on state. Empty\nstates are one of the most common places this pattern appears.\n\nNext: *Optimize Product Dashboard*, a longer scenario about rendering\nperformance.\n",
     "steps": [
       {
@@ -459,7 +459,7 @@ export const scenarioSeedData = [
       },
       {
         "title": "Render an empty state",
-        "content": "Edit `src/App.jsx` so that an empty task list shows exactly:\n\n```text\nNo tasks yet. Add your first task to get started.\n```\n\nKeep the list rendering for when there are tasks: the message should replace\nthe list, not sit beside it. The checks only confirm the empty-state message\nis shown for the empty list; the `tasks` array stays empty in this scenario.\nSave, check the **Preview**, then click **NEXT** to run the checks.\n\n<details>\n<summary>Hint</summary>\n\nConditional rendering in JSX usually looks like one of:\n\n```jsx\n{tasks.length === 0 ? <p>…</p> : <ul>…</ul>}\n```\n\n```jsx\n{tasks.length === 0 && <p>…</p>}\n```\n\n</details>\n",
+        "content": "Edit `src/App.jsx` so that an empty task list shows exactly:\n\n```text\nNo tasks yet. Add your first task to get started.\n```\n\nKeep the list rendering for when there are tasks: the message should replace\nthe list, not sit beside it. The checks only confirm the empty-state message\nis shown for the empty list; the `tasks` array stays empty in this scenario.\nSave, check the **Preview**, then click **NEXT** to run the checks.\n\n<details>\n<summary>Hint</summary>\n\nTo show one thing *instead of* another, use a conditional expression:\n\n```jsx\n{tasks.length === 0 ? <p>…</p> : <ul>…</ul>}\n```\n\n(`condition && <p>…</p>` adds the message but leaves the empty list beside it.)\n\n</details>\n",
         "verify": "scripts/verify-tests.sh"
       }
     ],
@@ -505,7 +505,7 @@ export const scenarioSeedData = [
       "user": "learner"
     },
     "setup": "scripts/setup.sh",
-    "intro": "Time to optimize a React application. The product dashboard works, but it\nre-renders far more than it needs to: every click re-runs an expensive filter\nand re-renders components whose inputs did not change.\n\nEach component displays its own render count, so you can see the effect of\nevery change you make. You will fix three problems:\n\n1. `CartButton` re-renders on filter changes even though it only depends on\n   the cart.\n2. `ProductList` re-runs its filtering logic on every render.\n3. Every `ProductCard` re-renders when any item is added to the cart.\n\n> 💡 In real projects, reach for manual memoization (`memo`, `useMemo`,\n> `useCallback`) only when there is a measured problem. This exercise is about\n> understanding the mechanics.\n\nClick **START** to install dependencies and open the workspace.\n",
+    "intro": "Time to optimize a React application. The product dashboard works, but it\nre-renders far more than it needs to: every click re-runs an expensive filter\nand re-renders components whose inputs did not change.\n\nEach component displays its own render count, so you can see the effect of\nevery change you make. You will fix three problems:\n\n1. `CartButton` re-renders on filter changes even though it only depends on\n   the cart.\n2. `ProductList` re-runs its filtering logic on every render.\n3. Every `ProductCard` re-renders when any item is added to the cart.\n\n> 💡 In real projects, reach for manual memoization (`memo`, `useMemo`,\n> `useCallback`) only when there is a measured problem. This exercise is about\n> understanding the mechanics.\n\nDependencies are already being installed in the background. Click **START** when\nit lights up.\n",
     "finish": "You eliminated three classes of unnecessary work:\n\n- `memo` skips a component when its props are unchanged.\n- `useMemo` caches an expensive computation between renders.\n- `useCallback` keeps a function reference stable so `memo` can do its job.\n\nOptional follow-up: enable the React Compiler in `vite.config.js`\n(`babel-plugin-react-compiler` is already installed) and see how many of these\noptimizations it applies for you.\n",
     "steps": [
       {

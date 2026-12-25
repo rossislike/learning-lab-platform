@@ -72,6 +72,9 @@ export class WebSocketConnection extends EventEmitter {
     socket.setKeepAlive?.(true, Math.min(idleMs, 30_000))
     socket.on("data", (chunk) => this.#onData(chunk))
     socket.on("close", () => this.#finish(1006, "connection lost"))
+    // Upgraded sockets stay half-open after the peer's FIN (http servers allow
+    // it); a WebSocket peer that hung up without a close frame is gone.
+    socket.on("end", () => this.#finish(1006, "connection lost"))
     socket.on("error", (error) => {
       this.emit("error", error)
       this.#finish(1006, error.message)

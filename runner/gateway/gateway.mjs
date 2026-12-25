@@ -7,7 +7,7 @@
 // Reserved paths (never proxied):
 //   GET  /__llp/health                        liveness, any host ({ok} only on endpoint hosts)
 //   POST /__llp/bootstrap  {code}             consume a one-time code, set the cookie (Origin = app)
-//   POST /__llp/logout                        revoke the cookie's grant (Origin = app)
+//   POST /__llp/logout                        revoke the cookie's grant (Origin = app); 503 = not revoked, retry
 //   GET  /__llp/dev[?code=…]                  dev terminal page (ws hosts, devPage only, plain http only);
 //                                             with ?code it consumes the code first (dev only — ADR 0004
 //                                             forbids codes in URLs in production, where devPage is off)
@@ -19,7 +19,7 @@
 // proxied to the pod. State-changing requests and upgrades must carry an
 // allowed Origin (or none at all, for non-browser clients). Proxied sockets
 // are tracked per grant and destroyed when the grant is revoked (logout, or
-// the 5 s re-validation sweep).
+// the 5 s re-validation sweep) or can no longer be trusted (a local deadline).
 
 import { createServer } from "node:http"
 import { readFile } from "node:fs/promises"
@@ -36,6 +36,13 @@ const BOOTSTRAP_BODY_LIMIT = 4096
 const BOOTSTRAP_FAILURE_LIMIT = 20 // per route per minute (addresses are shared behind NAT/ALB)
 const BOOTSTRAP_GLOBAL_FAILURE_LIMIT = 200 // across all routes per minute
 const GRANT_SWEEP_MS = 5000
+// Live streams survive a control-plane outage this long without a successful
+// re-check, so a blip does not cut every terminal; never past the grant's expiry.
+const GRANT_UNVERIFIED_MAX_MS = 60_000
+// A step script may run for 10 min (SCRIPT_TIMEOUT_MS) plus 15 s of reporting,
+// and answers only at the end.
+const STEP_REQUEST = /^\/steps\/\d+\/(open|verify)$/
+const STEP_TIMEOUT_MS = 630_000
 const DENIED_GRANT_CACHE_TTL_MS = 1000
 const BOOTSTRAP_FAILURE_WINDOW_MS = 60_000
 const BOOTSTRAP_FAILURE_MAP_MAX = 10_000
@@ -183,7 +190,7 @@ export function createGateway({ convex, config, logger = console, now = () => Da
   const grantCache = createCache(now)
   const routeCache = createCache(now)
   const bootstrapFailures = new Map() // routeId (or GLOBAL_FAILURE_KEY) → { count, windowStart }
-  const grantSockets = new Map() // grant key → Set<socket> of live proxied connections
+  const grantStreams = new Map() // grant key → { streams, expiresAt, verifiedAt, deadline }; streams are upgraded sockets and in-flight HTTP responses
   const stats = { requests: 0, upgrades: 0, bootstraps: 0, denied: 0, revokedSockets: 0 }
 
   function isAppHost(hostHeader) {
@@ -204,45 +211,76 @@ export function createGateway({ convex, config, logger = console, now = () => Da
     return `${endpoint.scope}:${endpoint.routeId}:${cookieValue}`
   }
 
-  function trackSocket(key, socket) {
-    let set = grantSockets.get(key)
-    if (!set) grantSockets.set(key, (set = new Set()))
-    set.add(socket)
-    socket.once("close", () => {
-      set.delete(socket)
-      if (set.size === 0 && grantSockets.get(key) === set) grantSockets.delete(key)
+  /**
+   * HTTP requests are tracked by their response, never by their socket: a
+   * load balancer (the ALB on dev) sends different learners' requests over
+   * one keep-alive connection, so a socket belongs to a grant only after an
+   * upgrade. A response closes when it is done, which also untracks it.
+   */
+  function trackStream(auth, stream) {
+    const { key } = auth
+    let entry = grantStreams.get(key)
+    if (!entry) {
+      grantStreams.set(key, (entry = { streams: new Set(), expiresAt: auth.expiresAt, verifiedAt: now() }))
+      armDeadline(key, entry)
+    }
+    entry.streams.add(stream)
+    stream.once("close", () => {
+      entry.streams.delete(stream)
+      if (entry.streams.size > 0 || grantStreams.get(key) !== entry) return
+      clearTimeout(entry.deadline)
+      grantStreams.delete(key)
     })
   }
 
-  function destroyGrantSockets(key, { except } = {}) {
-    const set = grantSockets.get(key)
-    if (!set) return 0
-    grantSockets.delete(key)
-    let destroyed = 0
-    for (const socket of set) {
-      if (socket === except) continue // the logout request's own keep-alive connection; closed after its response
-      stats.revokedSockets += 1
-      destroyed += 1
-      socket.destroy()
-    }
-    return destroyed
+  function trustedForMs(entry) {
+    return Math.min(entry.expiresAt, entry.verifiedAt + GRANT_UNVERIFIED_MAX_MS) - now()
   }
 
-  /** Every 5 s, re-check each grant that still has live sockets; cut the ones no longer valid. */
+  /** Cuts the streams at the grant's expiry or outage limit without waiting for Convex, which may be slow or down. */
+  function armDeadline(key, entry) {
+    clearTimeout(entry.deadline)
+    entry.deadline = setTimeout(() => {
+      if (trustedForMs(entry) <= 0) destroyGrantStreams(key)
+      else armDeadline(key, entry)
+    }, Math.max(1, trustedForMs(entry)))
+    entry.deadline.unref()
+  }
+
+  function destroyGrantStreams(key) {
+    const entry = grantStreams.get(key)
+    if (!entry) return
+    clearTimeout(entry.deadline)
+    grantStreams.delete(key)
+    for (const stream of entry.streams) {
+      stats.revokedSockets += 1
+      stream.destroy()
+    }
+  }
+
+  /**
+   * Every 5 s, re-check each grant that still has live streams and cut the
+   * ones no longer valid. Asks Convex rather than the request cache, whose
+   * entry could hide a revocation for another 5 s.
+   */
   async function sweepGrants() {
-    for (const key of [...grantSockets.keys()]) {
-      const [scope, routeId, cookieValue] = key.split(":")
-      const parsed = parseGrantCookie(cookieValue)
-      if (!parsed) {
-        destroyGrantSockets(key)
-        continue
-      }
-      try {
-        const result = await checkGrant({ scope, routeId }, parsed, cookieValue)
-        if (!result.ok) destroyGrantSockets(key)
-      } catch (error) {
-        logger.warn?.(`[gateway] grant sweep: ${error.message}`)
-      }
+    await Promise.all([...grantStreams].map(([key, entry]) => sweepGrant(key, entry)))
+  }
+
+  async function sweepGrant(key, entry) {
+    const [scope, routeId, cookieValue] = key.split(":")
+    const parsed = parseGrantCookie(cookieValue)
+    if (!parsed) return destroyGrantStreams(key)
+    try {
+      const result = await fetchGrant({ scope, routeId }, parsed, cookieValue)
+      if (!result.ok) return destroyGrantStreams(key)
+      if (grantStreams.get(key) !== entry) return // ended while Convex answered
+      entry.verifiedAt = now()
+      entry.expiresAt = result.expiresAt
+      armDeadline(key, entry)
+    } catch (error) {
+      logger.warn?.(`[gateway] grant sweep: ${error.message}`)
+      if (trustedForMs(entry) <= 0) destroyGrantStreams(key)
     }
   }
 
@@ -284,17 +322,17 @@ export function createGateway({ convex, config, logger = console, now = () => Da
   }
 
   async function checkGrant(endpoint, parsed, cookieValue) {
-    const key = grantKey(endpoint, cookieValue)
-    let result = grantCache.get(key)
-    if (!result) {
-      result = await convex.query("workspaceAccess:checkGrant", {
-        grantId: parsed.grantId,
-        verifier: parsed.verifier,
-        routeId: endpoint.routeId,
-        scope: endpoint.scope,
-      })
-      grantCache.set(key, result, result.ok ? cacheTtl(result.expiresAt) : DENIED_GRANT_CACHE_TTL_MS)
-    }
+    return grantCache.get(grantKey(endpoint, cookieValue)) ?? (await fetchGrant(endpoint, parsed, cookieValue))
+  }
+
+  async function fetchGrant(endpoint, parsed, cookieValue) {
+    const result = await convex.query("workspaceAccess:checkGrant", {
+      grantId: parsed.grantId,
+      verifier: parsed.verifier,
+      routeId: endpoint.routeId,
+      scope: endpoint.scope,
+    })
+    grantCache.set(grantKey(endpoint, cookieValue), result, result.ok ? cacheTtl(result.expiresAt) : DENIED_GRANT_CACHE_TTL_MS)
     return result
   }
 
@@ -309,7 +347,7 @@ export function createGateway({ convex, config, logger = console, now = () => Da
       const forbidden = ["route-mismatch", "scope-mismatch"].includes(result.reason)
       return { status: forbidden ? 403 : 401, reason: result.reason, grantId: parsed.grantId }
     }
-    return { status: 200, sessionId: result.sessionId, grantId: parsed.grantId, key: grantKey(endpoint, cookie.value) }
+    return { status: 200, sessionId: result.sessionId, grantId: parsed.grantId, expiresAt: result.expiresAt, key: grantKey(endpoint, cookie.value) }
   }
 
   async function resolveRoute(routeId) {
@@ -433,10 +471,18 @@ export function createGateway({ convex, config, logger = console, now = () => Da
     const cookie = platformCookie(req.headers.cookie, cookieName)
     const parsed = cookie && cookie.count === 1 ? parseGrantCookie(cookie.value) : null
     if (parsed) {
-      await convex.mutation("workspaceAccess:revokeGrant", { grantId: parsed.grantId, reason: "logout" }).catch(() => {})
       const key = grantKey(endpoint, cookie.value)
-      grantCache.delete(key)
-      destroyGrantSockets(key, { except: req.socket })
+      try {
+        await convex.mutation("workspaceAccess:revokeGrant", { grantId: parsed.grantId, reason: "logout" })
+      } catch (error) {
+        // The grant is still active. The browser keeps the cookie: it is the
+        // only thing that names the grant for the next attempt.
+        logger.warn?.(`[gateway] logout ${endpoint.scope} ${endpoint.routeId}: ${error.message}`)
+        return json(res, 503, { error: "could not revoke access; try again" })
+      } finally {
+        grantCache.delete(key)
+        destroyGrantStreams(key)
+      }
     }
     res.writeHead(204, { "set-cookie": cookieHeader("", { clear: true }), "cache-control": "no-store", connection: "close" })
     res.end()
@@ -607,9 +653,11 @@ export function createGateway({ convex, config, logger = console, now = () => Da
       const extra = admission.retryAfter ? { "retry-after": admission.retryAfter } : {}
       return json(res, admission.status, { error: admission.message }, extra)
     }
-    trackSocket(admission.auth.key, req.socket)
+    if (res.destroyed) return // left during admission; its close event is over, so nothing would untrack it
+    trackStream(admission.auth, res)
     return proxyHttp(req, res, {
       ...admission.upstream,
+      ...(endpoint.scope === "workspace" && STEP_REQUEST.test(parseRequestUrl(req)?.pathname ?? "") ? { timeoutMs: STEP_TIMEOUT_MS } : {}),
       rewriteRequestHeaders: requestRewrite(req, endpoint),
       rewriteResponseHeaders: responseRewrite(),
     })
@@ -647,7 +695,8 @@ export function createGateway({ convex, config, logger = console, now = () => Da
   async function upgradeToSession(req, socket, head, endpoint) {
     const admission = await admit(req, endpoint, { originRequired: true })
     if (!admission.ok) return rejectUpgrade(socket, admission.status, admission.statusText)
-    trackSocket(admission.auth.key, socket)
+    if (socket.destroyed) return // as in proxyToSession
+    trackStream(admission.auth, socket)
     return proxyUpgrade(req, socket, head, { ...admission.upstream, rewriteRequestHeaders: requestRewrite(req, endpoint) })
   }
 
@@ -661,14 +710,14 @@ export function createGateway({ convex, config, logger = console, now = () => Da
   })
   let sweeping = false
   const sweep = setInterval(() => {
-    if (sweeping || grantSockets.size === 0) return
+    if (sweeping || grantStreams.size === 0) return
     sweeping = true
     sweepGrants().finally(() => (sweeping = false))
   }, config.grantSweepMs ?? GRANT_SWEEP_MS)
   sweep.unref()
   server.once("close", () => {
     clearInterval(sweep)
-    for (const key of [...grantSockets.keys()]) destroyGrantSockets(key)
+    for (const key of [...grantStreams.keys()]) destroyGrantStreams(key)
   })
   return { server, stats, cookieName, sweepGrants }
 }

@@ -96,12 +96,16 @@ with these variables:
   session agent reports setup status (`GET /ready` → `setup.status`), so the
   shell shows it until it passes; for react scenarios the preview starts
   once setup has passed and appears when it is ready. A setup that exits
-  non-zero puts the agent in `phase: failed` and the session errors.
+  non-zero puts the agent in `phase: failed`: the session keeps running, but
+  **START** stays disabled and the shell shows the script's output with a
+  **Stop this session** button, so print what went wrong.
 - `verify` scripts exit `0` to pass. On failure, everything they print to
   **stdout** is shown to the learner under the step, so print one or two lines
   that say what is missing and which command fixes it. If stdout is empty,
   stderr is shown instead (so an unexpected bash error is still visible); the
   last 16 000 characters are kept.
+- A step that has passed stays passed. After **BACK**, **NEXT** moves on without
+  running `verify` again, so a later step may undo what an earlier one checked.
 - `solve` scripts exist only so the smoke test can prove each step. They are
   excluded from bundles, as is the top-level `solution/` directory, and the
   bundled `manifest.json` has `steps[].solve` stripped.
@@ -110,8 +114,10 @@ with these variables:
 
 ## Markdown
 
-Step files are plain Markdown. Fenced code blocks get a "run in terminal"
-affordance in the scenario shell. Use `<details><summary>Hint</summary> …
+Step files are plain Markdown. Fenced code blocks tagged `bash`, `sh`, `shell`
+or `zsh` get a "run in terminal" button in the scenario shell; tag anything
+that is not meant to be run (output, file contents) as `text` or its own
+language. Use `<details><summary>Hint</summary> …
 </details>` for collapsible hints and solutions, as in the Killercoda
 reference (`docs/2026-10-22/4.png`).
 

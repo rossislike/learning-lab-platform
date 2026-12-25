@@ -16,6 +16,7 @@
 // is absent, i.e. when the agent runs standalone rather than under the
 // dispatcher.
 
+import { setTimeout as delay } from "node:timers/promises"
 import { loadPtyBackend } from "./pty.mjs"
 import { createReporter } from "./reporter.mjs"
 import { loadScenario } from "./scenario.mjs"
@@ -26,6 +27,11 @@ const logger = {
   warn: (message) => console.log(`${new Date().toISOString()} WARN ${message}`),
   error: (message) => console.error(`${new Date().toISOString()} ERROR ${message}`),
 }
+
+// Requests in flight get at least the grace; shells that ignore the hangup are
+// killed within the limit, which stays below the pod's 10 s termination grace.
+const SHUTDOWN_GRACE_MS = 500
+const SHUTDOWN_LIMIT_MS = 3_000
 
 async function main() {
   const scenarioDir = process.env.LAB_SCENARIO_DIR ?? "/scenario"
@@ -60,10 +66,13 @@ async function main() {
   })
   logger.info(`[agent] listening on :${port}`)
 
-  const stop = (signal) => {
+  let stopping = false
+  const stop = async (signal) => {
+    if (stopping) return
+    stopping = true
     logger.info(`[agent] ${signal}; shutting down`)
-    agent.shutdown()
-    setTimeout(() => process.exit(0), 500).unref()
+    await Promise.race([Promise.all([agent.shutdown(), delay(SHUTDOWN_GRACE_MS)]), delay(SHUTDOWN_LIMIT_MS)])
+    process.exit(0)
   }
   process.on("SIGTERM", () => stop("SIGTERM"))
   process.on("SIGINT", () => stop("SIGINT"))

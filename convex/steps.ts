@@ -3,7 +3,7 @@ import type { MutationCtx, QueryCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { v } from "convex/values";
 import { requireSessionAgent, requireSessionOwner } from "./access";
-import { isActiveSessionStatus } from "./sessionLifecycle";
+import { canUseWorkspace, isActiveSessionStatus } from "./sessionLifecycle";
 import { planStepNavigation, summarizeStepProgress } from "./stepPolicy";
 import type { Doc } from "./_generated/dataModel";
 
@@ -83,7 +83,11 @@ export const setCurrentStep = mutation({
   args: { sessionId: v.id("sessions"), step: v.number() },
   handler: async (ctx, args) => {
     const session = await requireSessionOwner(ctx, await ctx.db.get(args.sessionId));
-    requireActiveSession(session);
+    // The learner's own moves need a workspace that is up: no progress before
+    // it starts, after Stop, or past the TTL.
+    if (!canUseWorkspace(session.status) || session.expiresAt <= now()) {
+      throw new Error("The session is not running; steps can no longer change");
+    }
     const lab = await ctx.db.get(session.labId);
     if (!lab) throw new Error("Scenario not found");
     const steps = lab.steps ?? [];
@@ -103,11 +107,6 @@ export const setCurrentStep = mutation({
 });
 
 /**
- * Recorded by the session agent after running a step's verify script.
- * Authorized by the session-bound agent token (normal path) or the runner
- * secret (dispatcher / legacy runner).
- */
-/**
  * Called by the session agent with its session-bound token (ADR 0005). A
  * missing session and a bad token produce the same error so the response does
  * not reveal whether a session id exists.
@@ -124,6 +123,9 @@ export const recordStepResult = mutation({
     const session = await ctx.db.get(args.sessionId);
     if (!session) throw new Error("Session agent authorization failed");
     requireSessionAgent(session, args.sessionToken);
+    // Deliberately wider than setCurrentStep: a check that was running when the
+    // learner pressed Stop or the TTL passed still records its result, until
+    // cleanup or expiry clears the token (AGENT_TOKEN_GRACE_MS in sessions.ts).
     requireActiveSession(session);
     const lab = await ctx.db.get(session.labId);
     const steps = lab?.steps ?? [];
@@ -140,9 +142,11 @@ export const recordStepResult = mutation({
       .unique();
     const status = args.passed ? "passed" : "failed";
     if (existing) {
+      // A passed step stays passed: later steps may undo what it checked, and
+      // a re-run must not take the learner's progress away.
+      const keepsPass = existing.status === "passed" && !args.passed;
       await ctx.db.patch(existing._id, {
-        status,
-        output,
+        ...(keepsPass ? {} : { status, output }),
         attempts: existing.attempts + 1,
         ...(args.passed ? { verifiedAt: timestamp } : {}),
         updatedAt: timestamp,

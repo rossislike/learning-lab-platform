@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import test from "node:test"
 import { createDispatcher, endpointUrls, podFailureDetail, randomRouteId } from "./dispatcher.mjs"
 import { buildPodSpec, podNameFor, workspaceMountPath, SESSION_ID_LABEL, SESSION_LABEL, SESSION_LABEL_VALUE } from "./pod-spec.mjs"
@@ -71,10 +72,12 @@ function fakeConvex({ leaseHeld = true } = {}) {
         case "sessions:markStarting":
           if (session.status !== "requested") return false
           session.status = "starting"
+          session.startingAt = api.now()
           session.updatedAt = api.now()
           return true
         case "sessions:issueAgentToken":
-          session.agentTokenHash = "hashed"
+          session.agentTokenHash = createHash("sha256").update("t".repeat(64)).digest("hex")
+          session.updatedAt = api.now()
           return { token: "t".repeat(64), expiresAt: 1 }
         case "sessions:updateRunnerMetadata":
           if (api.failNextMetadata) {
@@ -182,7 +185,7 @@ test("pod spec: labels, security, env, bundle mount, ports, root opt-in", () => 
   assert.equal(env.SESSION_ID, "jd7abc")
   assert.equal(env.CONVEX_URL, config.convexUrl)
   assert.deepEqual(spec.spec.volumes[0].hostPath, { path: "/scenarios/react/welcome-message", type: "Directory" })
-  assert.equal(container.readinessProbe.httpGet.path, "/ready")
+  assert.equal(container.readinessProbe.httpGet.path, "/ready?for=terminal")
   assert.equal(spec.spec.nodeSelector, undefined, "no node pinning unless configured")
   const pinned = buildPodSpec({ session, lab: reactLab, routeId: "r".repeat(24), agentToken: "tok", config: { ...config, nodeArch: "amd64" } })
   assert.deepEqual(pinned.spec.nodeSelector, { "kubernetes.io/arch": "amd64" })
@@ -325,7 +328,7 @@ test("a running session whose pod vanished or finished is errored", async () => 
   const gone = convex.addSession(gitLab, { status: "running", podName: "llp-gone", routeId: "r".repeat(24) })
   const finished = convex.addSession(gitLab, { status: "checking", podName: "llp-finished", routeId: "s".repeat(24) })
   const healthy = convex.addSession(gitLab, { status: "passed", podName: "llp-healthy", routeId: "t".repeat(24) })
-  const starting = convex.addSession(gitLab, { status: "starting", podName: "llp-starting", routeId: "u".repeat(24), updatedAt: Date.now() })
+  const starting = convex.addSession(gitLab, { status: "starting", podName: "llp-starting", routeId: "u".repeat(24), startingAt: Date.now() })
   for (const name of ["llp-finished", "llp-healthy"]) {
     await k8s.createPod({ metadata: { name, labels: { [SESSION_LABEL]: SESSION_LABEL_VALUE, [SESSION_ID_LABEL]: name === "llp-healthy" ? healthy : finished } }, spec: {} })
     k8s.ready(name)
@@ -611,8 +614,87 @@ test("a starting session whose pod vanished past the startup timeout is errored,
   clock += 6000
   await dispatcher.tick()
   assert.equal(convex.get(id).status, "errored")
-  assert.match(convex.get(id).error, /disappeared and the session did not start within 5 s/)
+  assert.match(convex.get(id).error, /disappeared, and the session did not start within 5 s/)
   assert.ok(!k8s.pods.has(`llp-${id}`))
+})
+
+test("a pod Kubernetes keeps refusing errors the session at the startup timeout", async () => {
+  const convex = fakeConvex()
+  const k8s = fakeK8s()
+  let clock = 100_000
+  convex.now = () => clock
+  k8s.createPod = async () => {
+    throw Object.assign(new Error("exceeded quota: sessions"), { status: 403 })
+  }
+  const dispatcher = createDispatcher({ convex, k8s, config: { ...config, startupTimeoutMs: 5000 }, logger: quiet, now: () => clock })
+  const id = convex.addSession(gitLab)
+  // Every attempt updates the row; the timeout must still run from the claim.
+  for (let elapsed = 0; elapsed <= 5000; elapsed += 1000) {
+    await dispatcher.tick()
+    assert.equal(convex.get(id).status, "starting")
+    clock += 1000
+  }
+  await dispatcher.tick()
+  assert.equal(convex.get(id).status, "errored")
+  assert.match(convex.get(id).error, /could not be created/)
+})
+
+test("a launch that keeps failing before any metadata is stored errors the session at the startup timeout", async () => {
+  const convex = fakeConvex()
+  let clock = 100_000
+  convex.now = () => clock
+  const mutation = convex.mutation
+  convex.mutation = async (path, args) => {
+    if (path === "sessions:issueAgentToken") throw new Error("Unexpected field `leaseHolder` in object")
+    return await mutation(path, args)
+  }
+  const dispatcher = createDispatcher({ convex, k8s: fakeK8s(), config: { ...config, startupTimeoutMs: 5000 }, logger: quiet, now: () => clock })
+  const id = convex.addSession(gitLab)
+  await dispatcher.tick()
+  assert.equal(convex.get(id).status, "starting")
+  assert.equal(convex.get(id).podName, undefined)
+  clock += 6000
+  await dispatcher.tick()
+  assert.equal(convex.get(id).status, "errored")
+})
+
+test("a session claimed before startingAt existed times out although every attempt touches the row", async () => {
+  const convex = fakeConvex()
+  const k8s = fakeK8s()
+  let clock = 100_000
+  convex.now = () => clock
+  k8s.createPod = async () => {
+    throw Object.assign(new Error("exceeded quota: sessions"), { status: 403 })
+  }
+  const dispatcher = createDispatcher({ convex, k8s, config: { ...config, startupTimeoutMs: 5000 }, logger: quiet, now: () => clock })
+  const id = convex.addSession(gitLab, { status: "starting", createdAt: clock, updatedAt: clock })
+  for (let tick = 0; tick < 7; tick += 1) {
+    await dispatcher.tick()
+    clock += 1000
+  }
+  assert.equal(convex.get(id).status, "errored")
+})
+
+test("a session that waited long for a dispatcher still gets its full startup time", async () => {
+  const convex = fakeConvex()
+  const query = convex.query
+  convex.query = async (path) => structuredClone(await query(path)) // a copy, as over HTTP
+  let presigns = 0
+  const dispatcher = createDispatcher({
+    convex,
+    k8s: fakeK8s(),
+    config: { ...config, bundle: { mode: "s3" } },
+    logger: quiet,
+    presignBundle: async () => {
+      presigns += 1
+      throw new Error("container credentials endpoint returned 500")
+    },
+  })
+  const hostedScenario = { artifactKey: "k", artifactSha256: "a".repeat(64) }
+  const id = convex.addSession(gitLab, { createdAt: Date.now() - 3600_000, hostedScenario })
+  await dispatcher.tick()
+  assert.equal(presigns, 1)
+  assert.equal(convex.get(id).status, "starting")
 })
 
 test("expired: past-TTL live sessions are expired even behind many ended sessions", async () => {
@@ -659,21 +741,70 @@ test("metrics are optional: a missing or null publisher is a no-op", async () =>
   }
 })
 
-test("a pod that already exists when createPod runs (409) is counted as launched", async () => {
+test("a pod created by an overlapping dispatcher (409) holds a replaced token: it is deleted and launched again", async () => {
   const convex = fakeConvex()
   const k8s = fakeK8s()
   const id = convex.addSession(gitLab)
+  const name = `llp-${id}`
   const getPod = k8s.getPod
-  // Lost a race: the pod appears between getPod and createPod.
-  k8s.getPod = async () => null
-  await k8s.createPod({ metadata: { name: `llp-${id}`, labels: { [SESSION_LABEL]: SESSION_LABEL_VALUE, [SESSION_ID_LABEL]: id } }, spec: {} })
-  const errors = []
-  const dispatcher = createDispatcher({ convex, k8s, config, logger: { ...quiet, error: (message) => errors.push(message) } })
+  k8s.getPod = async () => {
+    k8s.getPod = getPod
+    return null // the pod appears between getPod and createPod
+  }
+  const foreign = { metadata: { name, labels: { [SESSION_LABEL]: SESSION_LABEL_VALUE, [SESSION_ID_LABEL]: id } }, spec: { foreign: true } }
+  await k8s.createPod(foreign)
+  const dispatcher = createDispatcher({ convex, k8s, config, logger: quiet })
   await dispatcher.tick()
-  k8s.getPod = getPod
+  assert.equal(k8s.pods.has(name), false)
+  assert.equal(dispatcher.stats.launched, 0)
+  await dispatcher.tick()
   assert.equal(dispatcher.stats.launched, 1)
+  assert.equal(k8s.pods.get(name).spec.foreign, undefined)
   assert.equal(convex.get(id).status, "starting")
-  assert.deepEqual(errors, [])
+})
+
+test("a terminating pod is neither published nor treated as a failed start", async () => {
+  const convex = fakeConvex()
+  const k8s = fakeK8s()
+  const id = convex.addSession(gitLab)
+  const dispatcher = createDispatcher({ convex, k8s, config, logger: quiet })
+  await dispatcher.tick()
+  const pod = k8s.pods.get(`llp-${id}`)
+  pod.metadata.deletionTimestamp = new Date().toISOString()
+  pod.status = { phase: "Failed" }
+  await dispatcher.tick()
+  assert.equal(convex.get(id).status, "starting")
+})
+
+test("a session stopped between the query and the launch gets no pod", async () => {
+  const convex = fakeConvex()
+  const k8s = fakeK8s()
+  const id = convex.addSession(gitLab)
+  const mutation = convex.mutation
+  convex.mutation = async (path, args) => {
+    if (path !== "sessions:updateRunnerMetadata") return await mutation(path, args)
+    convex.get(id).status = "stopping" // what convex/sessions.ts answers then:
+    return false
+  }
+  const dispatcher = createDispatcher({ convex, k8s, config, logger: quiet })
+  await dispatcher.tick()
+  assert.equal(k8s.pods.size, 0)
+})
+
+test("polling does not accumulate abort listeners", async () => {
+  const controller = new AbortController()
+  let live = 0
+  const { signal } = controller
+  const add = signal.addEventListener.bind(signal)
+  const remove = signal.removeEventListener.bind(signal)
+  signal.addEventListener = (...args) => (live++, add(...args))
+  signal.removeEventListener = (...args) => (live--, remove(...args))
+  const dispatcher = createDispatcher({ convex: fakeConvex(), k8s: fakeK8s(), config: { ...config, pollMs: 1 }, logger: quiet })
+  const running = dispatcher.run(signal)
+  while (dispatcher.stats.ticks < 20) await new Promise((r) => setTimeout(r, 1))
+  assert.ok(live <= 1, `${live} listeners after ${dispatcher.stats.ticks} ticks`)
+  controller.abort()
+  await running
 })
 
 test("orphans: a session pod younger than the grace period is kept", async () => {
@@ -689,4 +820,19 @@ test("orphans: a session pod younger than the grace period is kept", async () =>
   assert.ok(k8s.pods.has("llp-young"))
   assert.ok(!k8s.pods.has("llp-old"))
   assert.equal(dispatcher.stats.orphansDeleted, 1)
+})
+
+test("orphans: a pod launched while this tick was stalled is not an orphan", async () => {
+  const convex = fakeConvex()
+  const k8s = fakeK8s()
+  let clock = Date.now()
+  const listPods = k8s.listPods
+  k8s.listPods = async (selector) => {
+    // Another dispatcher launched a session this tick's list does not have.
+    await k8s.createPod({ metadata: { name: "llp-new", labels: { [SESSION_LABEL]: SESSION_LABEL_VALUE, [SESSION_ID_LABEL]: "new" } }, spec: {} })
+    clock += 120_000
+    return await listPods(selector)
+  }
+  await createDispatcher({ convex, k8s, config, logger: quiet, now: () => clock }).tick()
+  assert.ok(k8s.pods.has("llp-new"))
 })

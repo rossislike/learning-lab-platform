@@ -1,4 +1,4 @@
-import { StrictMode } from "react";
+import { StrictMode, lazy } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router";
 import { ClerkProvider, useAuth } from "@clerk/react";
@@ -9,10 +9,12 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Layout } from "./components/Layout";
 import { AreasPage } from "./pages/AreasPage";
 import { AreaPage } from "./pages/AreaPage";
-import { ScenarioPage } from "./pages/ScenarioPage";
-import { AdminPage } from "./pages/AdminPage";
 import { SetupPage } from "./pages/SetupPage";
 import "./app.css";
+
+// The catalog loads without the terminal and markdown code, which only a scenario needs.
+const ScenarioPage = lazy(() => import("./pages/ScenarioPage").then((page) => ({ default: page.ScenarioPage })));
+const AdminPage = lazy(() => import("./pages/AdminPage").then((page) => ({ default: page.AdminPage })));
 
 const convex = env.convexUrl ? new ConvexReactClient(env.convexUrl) : null;
 

@@ -156,7 +156,12 @@ async function main(argv) {
   const cookie = String(exchange.headers["set-cookie"]).split(";")[0];
   console.log(`${tag}: bootstrap ok, cookie ${cookie.split("=")[0]}`);
 
-  const ready = await gatewayRequest("/ready", { host: wsHost, headers: { cookie } });
+  // Running means the terminal is reachable; an editor may still be starting (503).
+  let ready = await gatewayRequest("/ready", { host: wsHost, headers: { cookie } });
+  while (ready.status === 503 && Date.now() < deadline) {
+    await sleep(2000);
+    ready = await gatewayRequest("/ready", { host: wsHost, headers: { cookie } });
+  }
   if (ready.status !== 200) fail(`/ready through the gateway returned ${ready.status}: ${ready.text}`);
   const readyBody = JSON.parse(ready.text);
   console.log(`${tag}: agent ready (setup ${readyBody.setup.status}, editor ${readyBody.editor.status}, preview ${readyBody.preview.status})`);

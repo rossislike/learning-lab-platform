@@ -6,7 +6,9 @@ build
 .env
 .DS_Store
 *.tsbuildinfo
-vite.config.d.ts
+# Vite prefers a .js config over vite.config.ts, so a stray emit would shadow it.
+/vite.config.js
+/vite.config.d.ts
 **/.vitest-report.json
 **/.terraform/*
 *.tfstate

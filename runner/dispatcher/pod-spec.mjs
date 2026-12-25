@@ -7,9 +7,18 @@ export const SESSION_ID_LABEL = "learning-lab/session"
 export const ROUTE_ID_LABEL = "learning-lab/route"
 
 const LEARNER_UID = 1001
+const WORKSPACE_CONTAINER = "workspace"
 const DEFAULT_RESOURCES = {
   requests: { cpu: "250m", memory: "512Mi", "ephemeral-storage": "1Gi" },
   limits: { cpu: "2", memory: "2Gi", "ephemeral-storage": "4Gi" },
+}
+
+const AGENT_TOKEN_ENV = "SESSION_TOKEN"
+
+/** The agent token a session pod was created with. */
+export function agentTokenOf(pod) {
+  const container = pod.spec?.containers?.find(({ name }) => name === WORKSPACE_CONTAINER)
+  return container?.env?.find(({ name }) => name === AGENT_TOKEN_ENV)?.value
 }
 
 export function podNameFor(sessionId) {
@@ -102,7 +111,7 @@ export function buildPodSpec({ session, lab, routeId, agentToken, config, bundle
       ...(bundleVolume.initContainers ? { initContainers: bundleVolume.initContainers } : {}),
       containers: [
         {
-          name: "workspace",
+          name: WORKSPACE_CONTAINER,
           image: config.image,
           imagePullPolicy: config.imagePullPolicy ?? "IfNotPresent",
           ports,
@@ -111,7 +120,7 @@ export function buildPodSpec({ session, lab, routeId, agentToken, config, bundle
             { name: "AGENT_PORT", value: String(agentPort) },
             { name: "CONVEX_URL", value: config.convexUrl },
             { name: "SESSION_ID", value: String(session._id) },
-            { name: "SESSION_TOKEN", value: agentToken },
+            { name: AGENT_TOKEN_ENV, value: agentToken },
             { name: "HOME", value: asRoot ? "/root" : "/home/learner" },
           ],
           volumeMounts: [
@@ -125,8 +134,10 @@ export function buildPodSpec({ session, lab, routeId, agentToken, config, bundle
             capabilities: { drop: ["ALL"] },
           },
           resources: config.resources ?? DEFAULT_RESOURCES,
+          // Ready = the learner can be let in. A failed setup or editor must
+          // not hold that back: the shell explains it, but only once it is in.
           readinessProbe: {
-            httpGet: { path: "/ready", port: agentPort },
+            httpGet: { path: "/ready?for=terminal", port: agentPort },
             initialDelaySeconds: 1,
             periodSeconds: 2,
             failureThreshold: 150,

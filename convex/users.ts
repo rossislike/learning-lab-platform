@@ -1,6 +1,6 @@
 import { internalMutation, mutation, query } from "./_generated/server";
 import { v } from "convex/values";
-import { currentUser, isOperator } from "./access";
+import { currentUser, displayNameFor, isOperator } from "./access";
 
 function accountFields(identity: {
   subject: string;
@@ -12,10 +12,7 @@ function accountFields(identity: {
   return {
     clerkSubject: identity.subject,
     tokenIdentifier: identity.tokenIdentifier,
-    displayName:
-      identity.name?.trim() ||
-      identity.email?.trim() ||
-      `Learner ${identity.subject.slice(-8)}`,
+    displayName: displayNameFor(identity),
     ...(identity.email ? { email: identity.email } : {}),
     ...(identity.pictureUrl ? { imageUrl: identity.pictureUrl } : {}),
   };

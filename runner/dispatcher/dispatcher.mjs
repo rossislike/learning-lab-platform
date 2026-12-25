@@ -12,9 +12,9 @@
 // Dependencies are injected (convex, k8s, clock, random) so the loop is
 // unit-tested against in-memory fakes.
 
-import { randomBytes } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { hostname } from "node:os"
-import { buildPodSpec, podNameFor, ROUTE_ID_LABEL, SESSION_ID_LABEL, SESSION_LABEL, SESSION_LABEL_VALUE } from "./pod-spec.mjs"
+import { agentTokenOf, buildPodSpec, podNameFor, ROUTE_ID_LABEL, SESSION_ID_LABEL, SESSION_LABEL, SESSION_LABEL_VALUE } from "./pod-spec.mjs"
 import { podIsReady, podPhase } from "./k8s.mjs"
 
 export const LEASE_NAME = "dispatcher"
@@ -128,6 +128,7 @@ export function createDispatcher({
   async function tickBody() {
     await heartbeat()
     if (!(await holdsLease())) return { skipped: "lease" }
+    const listedAt = now()
     const work = await convex.query("sessions:listForDispatcher")
     metrics.gauge("ActiveSessions", work.active.length)
     for (const entry of work.startable) await runIsolated(entry.session._id, () => handleStartable(entry))
@@ -137,7 +138,7 @@ export function createDispatcher({
       )
     }
     for (const session of work.cleanup) await runIsolated(`cleanup ${session._id}`, () => handleCleanup(session))
-    await runIsolated("reconcile", () => reconcilePods(work.active))
+    await runIsolated("reconcile", () => reconcilePods(work.active, listedAt))
     return { skipped: null }
   }
 
@@ -152,11 +153,13 @@ export function createDispatcher({
 
   function sleep(ms, signal) {
     return new Promise((resolve) => {
-      const timer = setTimeout(resolve, ms)
-      signal?.addEventListener("abort", () => {
+      const done = () => {
         clearTimeout(timer)
+        signal?.removeEventListener("abort", done)
         resolve()
-      }, { once: true })
+      }
+      const timer = setTimeout(done, ms)
+      signal?.addEventListener("abort", done, { once: true })
     })
   }
 
@@ -219,12 +222,14 @@ export function createDispatcher({
     if (!labRow) return markErrored(session, "Scenario no longer exists")
     if (!labRow.sourceDir || labRow.manifestVersion !== SUPPORTED_MANIFEST_VERSION) return markErrored(session, "Scenario is not a v2 bundle")
     const lab = scenarioRuntimeFor(session, labRow, config.bundle?.mode)
-    const wasStarting = session.status === "starting"
     if (!(await claimStart(session))) return
 
     const podName = session.podName ?? podNameFor(session._id)
     const pod = await k8s.getPod(podName)
-    if (!pod) return handleMissingPod(session, lab, podName, { wasStarting })
+    if (!pod) return launch(session, lab, podName)
+
+    // On its way out (outdated token): launch again once it is gone.
+    if (pod.metadata?.deletionTimestamp && !startupTimedOut(session)) return
 
     const phase = podPhase(pod)
     if (FINISHED_POD_PHASES.has(phase)) {
@@ -233,22 +238,11 @@ export function createDispatcher({
     if (startupTimedOut(session)) {
       return deletePodAndFail(session, podName, `Session pod did not become ready within ${startupTimeoutSeconds()} s`)
     }
+    if (!holdsToken(pod, session.agentTokenHash) && (await replaceOutdatedPod(session._id, pod))) return
     if (!podIsReady(pod)) return
     const routeId = session.routeId ?? pod.metadata?.labels?.[ROUTE_ID_LABEL]
     if (!routeId) return deletePodAndFail(session, podName, "Session pod has no route id")
     return publishRunning(session, lab, pod, routeId, podName)
-  }
-
-  /**
-   * A pod was created for this start (podName persisted) but is gone, e.g.
-   * the reaper removed it after it failed: past the startup timeout, give up
-   * instead of relaunching it forever.
-   */
-  async function handleMissingPod(session, lab, podName, { wasStarting }) {
-    if (wasStarting && session.podName && startupTimedOut(session)) {
-      return markErrored(session, `Session pod ${podName} disappeared and the session did not start within ${startupTimeoutSeconds()} s`)
-    }
-    return launch(session, lab)
   }
 
   async function deletePodAndFail(session, podName, message) {
@@ -256,7 +250,12 @@ export function createDispatcher({
     return markErrored(session, message)
   }
 
-  async function launch(session, lab) {
+  /**
+   * There is no pod: not launched yet, the launch keeps failing (Convex,
+   * bundle, quota, admission), or the pod was removed after it failed. Past
+   * the startup timeout, give up instead of relaunching it forever.
+   */
+  async function launch(session, lab, podName) {
     const routeId = session.routeId ?? randomRouteId(random)
     let bundleDownload
     try {
@@ -265,14 +264,18 @@ export function createDispatcher({
       if (isFinalBundleFailure(session, error)) return markErrored(session, `Scenario bundle unavailable: ${error.message}`)
       throw error
     }
-    const { token } = await convex.mutation("sessions:issueAgentToken", { sessionId: session._id })
+    if (startupTimedOut(session)) {
+      return markErrored(session, `Session pod ${podName} could not be created or disappeared, and the session did not start within ${startupTimeoutSeconds()} s`)
+    }
+    const { token } = await convex.mutation("sessions:issueAgentToken", { sessionId: session._id, leaseHolder: runnerId })
     const spec = buildPodSpec({ session, lab, routeId, agentToken: token, config, bundleDownload })
     // Persist the routing metadata BEFORE the pod exists: a crash between
     // createPod and this write would otherwise leave a pod whose routeId
     // Convex never learned (publishRunning also back-fills from the pod
     // labels as a second line of defence).
-    await convex.mutation("sessions:updateRunnerMetadata", runnerMetadataFor(session, lab, routeId, spec.metadata.name))
-    await createPodIgnoringDuplicate(spec)
+    const accepted = await convex.mutation("sessions:updateRunnerMetadata", runnerMetadataFor(session, lab, routeId, spec.metadata.name))
+    if (accepted === false) return // stopped since this tick's query; no pod for it
+    if (!(await createPod(session._id, spec))) return
     stats.launched += 1
     metrics.count("PodsLaunched")
     logger.info?.(`[dispatcher] ${session._id}: created pod ${spec.metadata.name} (route ${routeId})`)
@@ -298,12 +301,44 @@ export function createDispatcher({
     return error instanceof MissingBundleApprovalError || startupTimedOut(session)
   }
 
-  async function createPodIgnoringDuplicate(spec) {
+  /**
+   * False when an overlapping dispatcher already created a pod of this name.
+   * Either side may have issued its token last: a pod with the current token
+   * is the session's pod and stays, an outdated one is replaced.
+   */
+  async function createPod(sessionId, spec) {
     try {
       await k8s.createPod(spec)
+      return true
     } catch (error) {
-      if (error.status !== POD_ALREADY_EXISTS) throw error // lost a race with ourselves
+      if (error.status !== POD_ALREADY_EXISTS) throw error
+      const pod = await k8s.getPod(spec.metadata.name)
+      if (pod) await replaceOutdatedPod(sessionId, pod)
+      return false
     }
+  }
+
+  /**
+   * Deletes `pod` if its agent token is no longer the session's: Convex would
+   * refuse its step results. The session is read after the pod, and issuing a
+   * token retires the previous one for good, so a mismatch is final even if
+   * this dispatcher has lost the lease; the UID keeps the delete from hitting
+   * a successor of the same name. A session that is no longer starting is
+   * left to cleanup and reconciliation.
+   */
+  async function replaceOutdatedPod(sessionId, pod) {
+    const { startable } = await convex.query("sessions:listForDispatcher")
+    const current = startable.find((entry) => entry.session._id === sessionId)?.session
+    if (current?.status !== "starting" || holdsToken(pod, current.agentTokenHash)) return false
+    logger.warn?.(`[dispatcher] ${sessionId}: pod ${pod.metadata.name} holds an outdated agent token; replacing it`)
+    await k8s.deletePod(pod.metadata.name, { uid: pod.metadata.uid })
+    return true
+  }
+
+  /** Whether the pod was created with the token Convex holds the hash of (hashAgentToken in convex/access.ts). */
+  function holdsToken(pod, agentTokenHash) {
+    const token = agentTokenOf(pod)
+    return Boolean(token) && createHash("sha256").update(token).digest("hex") === agentTokenHash
   }
 
   async function publishRunning(session, lab, pod, routeId, podName) {
@@ -324,8 +359,16 @@ export function createDispatcher({
     logger.info?.(`[dispatcher] ${session._id}: running at ${urls.workspaceUrl} (pod ${pod.status.podIP})`)
   }
 
+  /**
+   * Measured from the claim (startingAt), not updatedAt: every launch attempt
+   * touches the row, so a pod that can never be created (quota, admission)
+   * would otherwise be retried until the session's TTL. Rows claimed before
+   * startingAt existed fall back to createdAt, which does not move either. A
+   * session claimed in this tick (listed as requested) has only just begun.
+   */
   function startupTimedOut(session) {
-    return now() - session.updatedAt > startupTimeoutMs
+    if (session.status === "requested") return false
+    return now() - (session.startingAt ?? session.createdAt) > startupTimeoutMs
   }
 
   function startupTimeoutSeconds() {
@@ -344,11 +387,11 @@ export function createDispatcher({
     stats.cleaned += 1
   }
 
-  async function reconcilePods(active) {
+  async function reconcilePods(active, listedAt) {
     const pods = await k8s.listPods(`${SESSION_LABEL}=${SESSION_LABEL_VALUE}`)
     const podsByName = new Map(pods.map((pod) => [pod.metadata?.name, pod]))
     await errorLostPods(active, podsByName)
-    await deleteOrphanPods(active, pods)
+    await deleteOrphanPods(active, pods, listedAt)
   }
 
   /**
@@ -372,14 +415,18 @@ export function createDispatcher({
     }
   }
 
-  /** Session pods Convex no longer considers active are deleted. */
-  async function deleteOrphanPods(active, pods) {
+  /**
+   * Session pods Convex no longer considers active are deleted. Their age
+   * counts up to `listedAt`, when `active` was read: a pod launched since (by
+   * another dispatcher, if this tick stalled) is not in it.
+   */
+  async function deleteOrphanPods(active, pods, listedAt) {
     const known = new Set(active.map((entry) => String(entry.sessionId)))
     for (const pod of pods) {
       const sessionId = pod.metadata?.labels?.[SESSION_ID_LABEL]
       if (sessionId && known.has(sessionId)) continue
       const createdAt = Date.parse(pod.metadata?.creationTimestamp ?? "") || 0
-      if (now() - createdAt < ORPHAN_GRACE_MS) continue
+      if (listedAt - createdAt < ORPHAN_GRACE_MS) continue
       logger.warn?.(`[dispatcher] deleting orphan pod ${pod.metadata?.name} (session ${sessionId ?? "unknown"})`)
       await k8s.deletePod(pod.metadata.name)
       stats.orphansDeleted += 1

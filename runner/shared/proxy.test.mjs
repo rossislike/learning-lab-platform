@@ -70,6 +70,28 @@ test("proxyHttp strips hop-by-hop and Connection-listed headers, sets Host, appl
   }
 })
 
+test("proxyHttp stops the upstream request when the client goes away", async () => {
+  let upstreamClosed
+  const closed = new Promise((resolveClosed) => (upstreamClosed = resolveClosed))
+  const upstream = createServer((_req, res) => {
+    res.on("close", upstreamClosed)
+    res.writeHead(200).write("first chunk") // never ends on its own
+  })
+  await new Promise((r) => upstream.listen(0, "127.0.0.1", r))
+  const proxy = createServer((req, res) => proxyHttp(req, res, { port: upstream.address().port }))
+  await new Promise((r) => proxy.listen(0, "127.0.0.1", r))
+  try {
+    const client = httpRequest({ host: "127.0.0.1", port: proxy.address().port, path: "/" }, (res) => res.once("data", () => client.destroy()))
+    client.on("error", () => {})
+    client.end()
+    await Promise.race([closed, new Promise((_, reject) => setTimeout(() => reject(new Error("upstream still open after 1 s")), 1000))])
+  } finally {
+    proxy.closeAllConnections()
+    upstream.closeAllConnections()
+    await Promise.all([proxy, upstream].map((server) => new Promise((r) => server.close(r))))
+  }
+})
+
 test("proxyHttp answers 502 when the upstream is unreachable before headers were sent", async () => {
   const dead = createServer()
   const deadPort = await listen(dead)
@@ -160,5 +182,33 @@ test("proxyUpgrade answers 502 when the upstream refuses the connection", async 
     assert.match(output, /^HTTP\/1\.1 502 Bad Gateway/)
   } finally {
     await new Promise((r) => gateway.close(r))
+  }
+})
+
+test("proxyHttp ends the client's response when the upstream dies mid-body", async () => {
+  const upstream = createServer((_req, res) => {
+    res.writeHead(200, { "content-length": "100" })
+    res.write("partial", () => res.destroy())
+  })
+  const upstreamPort = await listen(upstream)
+  const front = createServer((req, res) => proxyHttp(req, res, { port: upstreamPort }))
+  const frontPort = await listen(front)
+  try {
+    const complete = await new Promise((resolve, reject) => {
+      const req = httpRequest({ host: "127.0.0.1", port: frontPort, path: "/" }, (res) => {
+        res.resume()
+        res.on("error", () => {})
+        res.on("close", () => resolve(res.complete))
+      })
+      req.on("error", reject)
+      req.end()
+      setTimeout(() => reject(new Error("response still open after 1 s")), 1000).unref()
+    })
+    assert.equal(complete, false)
+  } finally {
+    for (const server of [front, upstream]) {
+      server.closeAllConnections()
+      await new Promise((resolve) => server.close(resolve))
+    }
   }
 })

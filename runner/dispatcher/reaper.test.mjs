@@ -64,11 +64,26 @@ test("reap deletes the selection through the client, or only reports in dry-run"
   }
   const logs = []
   const logger = { warn: (line) => logs.push(line), info: (line) => logs.push(line) }
-  assert.deepEqual(await reap({ k8s, logger, now: NOW, dryRun: true }), { scanned: 2, selected: 1, deleted: 0 })
+  assert.deepEqual(await reap({ k8s, logger, now: NOW, dryRun: true }), { scanned: 2, selected: 1, deleted: 0, failed: 0 })
   assert.deepEqual(deleted, [])
   assert.match(logs[0], /would delete pod gone/)
-  assert.deepEqual(await reap({ k8s, logger, now: NOW }), { scanned: 2, selected: 1, deleted: 1 })
+  assert.deepEqual(await reap({ k8s, logger, now: NOW }), { scanned: 2, selected: 1, deleted: 1, failed: 0 })
   assert.deepEqual(deleted, ["gone"])
+})
+
+test("a pod that cannot be deleted does not shield the ones after it", async () => {
+  const expired = (name) => ({ metadata: { name, annotations: { [EXPIRES_AT_ANNOTATION]: new Date(0).toISOString() } }, status: { phase: "Running" } })
+  const tried = []
+  const k8s = {
+    listPods: async () => ["a", "b", "c"].map(expired),
+    deletePod: async (name) => {
+      tried.push(name)
+      if (name !== "b") throw new Error("refused")
+      return true
+    },
+  }
+  assert.deepEqual(await reap({ k8s, logger: {} }), { scanned: 3, selected: 3, deleted: 1, failed: 2 })
+  assert.deepEqual(tried, ["a", "b", "c"])
 })
 
 test("finishedAtOf: latest termination or condition transition, then creation, then now", () => {

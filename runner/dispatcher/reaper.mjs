@@ -66,13 +66,20 @@ export async function reap({ k8s, logger = console, now = Date.now(), dryRun = f
   const pods = await k8s.listPods(`${SESSION_LABEL}=${SESSION_LABEL_VALUE}`)
   const victims = selectPodsToReap(pods, { now, ...options })
   let deleted = 0
+  let failed = 0
   for (const victim of victims) {
     logger.warn?.(`[reaper] ${dryRun ? "would delete" : "deleting"} pod ${victim.name} (session ${victim.sessionId ?? "unknown"}): ${victim.reason}`)
     if (dryRun) continue
-    if (await k8s.deletePod(victim.name)) deleted += 1
+    // One pod that cannot be deleted must not shield the ones after it.
+    try {
+      if (await k8s.deletePod(victim.name)) deleted += 1
+    } catch (error) {
+      failed += 1
+      logger.error?.(`[reaper] ${victim.name}: ${error.message}`)
+    }
   }
-  logger.info?.(`[reaper] ${pods.length} session pod(s), ${victims.length} to reap, ${deleted} deleted`)
-  return { scanned: pods.length, selected: victims.length, deleted }
+  logger.info?.(`[reaper] ${pods.length} session pod(s), ${victims.length} to reap, ${deleted} deleted, ${failed} failed`)
+  return { scanned: pods.length, selected: victims.length, deleted, failed }
 }
 
 async function main() {
@@ -86,6 +93,7 @@ async function main() {
     finishedGraceMs: seconds("FINISHED_GRACE_SECONDS", 300),
   })
   console.log(`[reaper] done ${JSON.stringify(result)}`)
+  if (result.failed > 0) process.exitCode = 1
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

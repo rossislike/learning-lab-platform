@@ -17,7 +17,7 @@ Decisions: [`docs/decisions/`](docs/decisions/) (0005–0007 are the redesign).
 | 3 | Dispatcher + gateway on kind | ✅ Done 2026-10-27 |
 | 4 | Frontend rewrite (Killercoda shell) | ✅ Done |
 | 5 | `dev` environment on EKS | ✅ Done 2026-10-28 |
-| 6 | CI, TTL reaper, alarms | 🔧 Code written and reviewed; apply + first CI run pending |
+| 6 | CI, TTL reaper, alarms | ✅ Done 2026-10-28 |
 
 Legend: ✅ done · 🔧 in progress · 🔜 next · ⏳ not started · ❌ dropped
 
@@ -107,7 +107,7 @@ Exit: all Phase 1 scenarios run end-to-end on local/kind from the new UI.
 - [x] Visual pass after `docs/2026-10-22/*.png`: black top bar, light catalog/instructions, dark workspace (`src/app.css`).
 - [x] Verified in a browser on kind 2026-10-27: terminal scenario (`git/first-commit`) and a React scenario (editor + preview tabs).
 
-Deviations: the Phase 0 product-surface gates (`VITE_SESSION_ACCESS_MODE`, `VITE_COST_CONTROLS_MODE`) are not wired into the new shell; they return with the hosted `dev` surface in Phase 5 (`docs/product-readiness.md` still describes the contract). Clerk is wired for `VITE_AUTH_MODE=configured` (`@clerk/react` 6: `useUser` gate, `SignInButton`, `UserButton`) but only exercised with auth disabled locally. New dependencies: `react-router@7`, `@xterm/xterm`, `@xterm/addon-fit`, `react-markdown`, `remark-gfm`, `rehype-raw`, `rehype-sanitize`. `lucide-react` and `react-resizable-panels` are no longer imported anywhere and can be dropped from `package.json` with the next `npm install`.
+Deviations: the Phase 0 product-surface gates (`VITE_SESSION_ACCESS_MODE`, `VITE_COST_CONTROLS_MODE`) are not wired into the new shell and nothing reads them (`docs/product-readiness.md` describes the earlier design). Clerk is wired for `VITE_AUTH_MODE=configured` (`@clerk/react` 6: `useUser` gate, `SignInButton`, `UserButton`) but only exercised with auth disabled locally. New dependencies: `react-router@7`, `@xterm/xterm`, `@xterm/addon-fit`, `react-markdown`, `remark-gfm`, `rehype-raw`, `rehype-sanitize`.
 
 Backend gaps found in the Phase 4 review, deferred to Phase 5 (Clerk roles, hosted surface): `/admin` is not operator-gated in the UI, and `labs.seedScenarios` has no auth check at all (any caller can re-seed the catalog); `sessions.list` and `progress.list` read the latest 100/200 rows across all owners and filter by owner afterwards, so a learner's own rows can fall out of the window once there are several users — a `listMine` on the `by_session_owner` index (and the progress equivalent) is needed before multi-user `dev`. The gateway sets `frame-ancestors` on the endpoint hosts but not on the app host it proxies (`GATEWAY_APP_UPSTREAM`), so the app itself can be framed; the hosted app (CloudFront) needs `frame-ancestors 'none'` in Phase 5.
 
@@ -142,6 +142,24 @@ Exit: a push to `main` deploys to dev on its own; sessions cannot outlive their 
 - [x] Verified 2026-10-28: push to `main` → CI checks (lint/types/tests, terraform+helm, session-image integration test) → `deploy to dev` green end to end; `llp-reaper` CronJob completing every 5 min; `LearningLab/Dispatcher` Heartbeat metric arriving (~100 per 5 min), both alarms `OK`; `/admin` operator-only with `sessions.listAll`; `--prod` is the wrong target for `upbeat-crab-254` (different project) — docs now use the deploy key.
 
 Deviations: the kind-based scenario smoke is not in CI (it needs a Convex deployment); the session-image integration test over Docker covers the agent instead. Images are amd64-only from CI. The `*.dev` record and the ALB id remain deploy-time facts, so the 5xx alarm needs one manual `dev.tfvars` edit after the first deploy. Every deploy rebuilds and re-pushes both images, so even a change that leaves them identical rolls the gateway (open terminals reconnect); docs-only pushes skip CI, but reusing unchanged digests is left for later.
+
+## Review pass (2026-12-25)
+
+A full review of the finished platform and the fixes it led to. Tests now also
+run the real Convex handlers in memory (`convex/handlers.test.mjs`, `convex-test`).
+
+- [x] Sessions: a launch that keeps failing (quota, admission, Convex) now errors at the startup timeout (`sessions.startingAt`; the timer used to restart on every retry); agent tokens go only to the current lease holder, and overlapping dispatchers replace only a pod whose token is outdated; a garbled Kubernetes answer no longer reads as "no pods"; the active-session limit and `listForDispatcher` no longer miss rows behind a long history; stop frees the slot even with no dispatcher running.
+- [x] Gateway: revoking one learner's grant no longer cuts another's requests on a shared connection; streams are re-verified, and are cut at grant expiry or after 60 s without a successful check even if Convex never answers; signing out of Clerk or switching accounts revokes the workspace grants this browser holds, including one still being issued, and retries until the gateway confirms it (`lib/endpointMemory.ts`).
+- [x] Agent: `exit` gives a fresh shell instead of a dead tab; shells that miss the hangup are killed before the agent exits; a session whose setup or editor fails at once still opens, so the learner sees why (`/ready?for=terminal`); the preview restart count resets after a healthy minute.
+- [x] Shell: `NEXT` and the terminal stay in view on long steps; a failed setup, editor or preview is explained in a banner with its output (`lib/shellStatus.ts`), and only a failed setup blocks the steps; `BACK` then `NEXT` keeps a passed step; unknown, misplaced and archived scenario addresses get a page and never request a session; the finish page links to the next scenario (and says this session has to be stopped first); labels and live regions for assistive technology; the scenario shell is loaded on demand (initial JavaScript 301 → 73 kB gzip).
+- [x] Scenarios: React checks lead with the failing check and its reason; the smoke test enforces it.
+
+Found and left for later:
+
+- [ ] Record the scenario content revision a session started with; today a reseed changes the steps under a running session.
+- [ ] Filter hop-by-hop and platform headers on WebSocket upgrade responses the way HTTP responses are.
+- [ ] Deduplicate retried step reports, so `attempts` counts checks rather than deliveries.
+- [ ] Extend a session, or warn before it expires.
 
 ## Later ⏳
 

@@ -22,6 +22,11 @@ export async function learnerOwnerKey(ctx: Ctx) {
   throw new Error("Authentication required");
 }
 
+/** How a signed-in learner is named to operators; never taken from the browser. */
+export function displayNameFor(identity: { subject: string; name?: string; email?: string }) {
+  return identity.name?.trim() || identity.email?.trim() || `Learner ${identity.subject.slice(-8)}`;
+}
+
 /** The signed-in learner's account row, or null (anonymous local mode, or not synced yet). */
 export async function currentUser(ctx: Ctx) {
   const identity = await ctx.auth.getUserIdentity();

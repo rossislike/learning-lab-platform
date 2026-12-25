@@ -6,7 +6,7 @@ import { resizeFrame, terminalSocketUrl } from "../lib/gateway";
 
 export type TerminalHandle = { write: (text: string) => void; focus: () => void };
 
-/** "failed": the socket kept closing without ever opening; reconnecting stopped. */
+/** "failed": the socket kept closing right away or never opened; reconnecting stopped. */
 export type TerminalStatus = "connecting" | "open" | "closed" | "failed";
 
 type Props = {
@@ -19,8 +19,10 @@ type Props = {
 };
 
 const RECONNECT_MS = [500, 1000, 2000, 4000, 8000];
-/** Consecutive closes without an open before giving up (≈ 15 s of backoff). */
+/** Consecutive short-lived or refused connections before giving up (≈ 15 s of backoff). */
 const MAX_FAILED_ATTEMPTS = 5;
+/** A connection that lasted this long worked; a shell that exits at once must not respawn in a tight loop. */
+const STABLE_CONNECTION_MS = 3_000;
 
 const encoder = new TextEncoder();
 
@@ -111,13 +113,11 @@ export const Terminal = forwardRef<TerminalHandle, Props>(function Terminal(
       const socket = new WebSocket(terminalSocketUrl(workspaceUrl, terminalId, term.cols, term.rows));
       socket.binaryType = "arraybuffer";
       socketRef.current = socket;
-      let opened = false;
+      let openedAt: number | null = null;
       const current = () => !closed && socketRef.current === socket && termRef.current === term;
       socket.onopen = () => {
         if (!current()) return socket.close();
-        opened = true;
-        attempt = 0;
-        failures = 0;
+        openedAt = Date.now();
         // The agent replays the scrollback on every attach; start from a clean
         // screen so a reconnect does not duplicate it.
         term.reset();
@@ -131,7 +131,12 @@ export const Terminal = forwardRef<TerminalHandle, Props>(function Terminal(
       socket.onclose = () => {
         if (socketRef.current === socket) socketRef.current = null;
         if (closed) return;
-        if (!opened) failures += 1;
+        if (openedAt !== null && Date.now() - openedAt >= STABLE_CONNECTION_MS) {
+          attempt = 0;
+          failures = 0;
+        } else {
+          failures += 1;
+        }
         if (failures >= MAX_FAILED_ATTEMPTS) {
           if (termRef.current === term) term.write("\r\n\x1b[2m[connection lost]\x1b[0m\r\n");
           report("failed");

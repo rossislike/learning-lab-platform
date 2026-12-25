@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { deriveSessionView, endedReason, errorMessage } from "./sessionState.ts";
+import { deriveSessionView, endedReason, errorMessage, matchScenario, nextScenario } from "./sessionState.ts";
 
 const LAB = "lab-a";
 const OTHER = "lab-b";
@@ -13,6 +13,7 @@ function view(sessions, overrides = {}) {
   return deriveSessionView({
     sessions,
     labId: LAB,
+    available: true,
     requested: false,
     inFlight: false,
     pendingId: null,
@@ -126,4 +127,31 @@ test("errorMessage keeps the message of a Convex server error", () => {
   assert.equal(errorMessage(convex), "Session limit reached (3 active sessions)");
   assert.equal(errorMessage(new Error("plain")), "plain");
   assert.equal(errorMessage("text"), "text");
+});
+
+test("an address names a scenario only in its own area", () => {
+  assert.equal(matchScenario(undefined, "git"), "loading");
+  assert.equal(matchScenario(null, "git"), "unknown");
+  assert.equal(matchScenario({ area: "linux" }, "git"), "unknown");
+  assert.equal(matchScenario({ area: "git" }, "git"), "found");
+});
+
+test("an archived scenario never requests a session, but one still running stays usable", () => {
+  const gone = view([], { available: false });
+  assert.equal(gone.phase, "unavailable");
+  assert.equal(gone.shouldRequest, false);
+  assert.equal(view([session("s1", LAB, "stopped")], { available: false }).phase, "unavailable");
+  assert.equal(view([session("s1", LAB, "running")], { available: false }).phase, "live");
+});
+
+test("the next scenario follows catalog order and skips playgrounds", () => {
+  const labs = [
+    { slug: "one", steps: [1] },
+    { slug: "playground", steps: [] },
+    { slug: "two", steps: [1] },
+  ];
+  assert.equal(nextScenario(labs, "one").slug, "two");
+  assert.equal(nextScenario(labs, "two"), null);
+  assert.equal(nextScenario(labs, "missing"), null);
+  assert.equal(nextScenario(undefined, "one"), null);
 });

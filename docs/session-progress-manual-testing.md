@@ -1,5 +1,10 @@
 # Session And Progress Model Manual Testing
 
+> **Historical.** This describes the dashboard that the Phase 4 redesign
+> replaced; its screens, buttons and `VITE_*` gates no longer exist. For the
+> current product see [`README.md`](../README.md) and
+> [`ROADMAP.md`](../ROADMAP.md).
+
 Use this checklist to verify the dashboard changes for session filtering, scenario history, completion timestamps, completed-workspace retention, attempt summaries, and durable progress records.
 
 ## Preflight

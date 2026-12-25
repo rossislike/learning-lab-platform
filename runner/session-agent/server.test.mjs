@@ -61,6 +61,15 @@ function openTerminal(base, id = "1") {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
+/** Waits for text the shell computed, so the echo of the typed command never matches. */
+async function waitForOutput(terminal, marker) {
+  const deadline = Date.now() + 10_000
+  while (!terminal.read().includes(marker)) {
+    if (Date.now() > deadline) assert.fail(`no ${marker} in:\n${terminal.read()}`)
+    await sleep(20)
+  }
+}
+
 test("agent runs setup, serves readiness, verifies steps through the terminal, and reports results", async () => {
   const staged = await stageScenario()
   const previousHome = process.env.HOME
@@ -90,10 +99,9 @@ test("agent runs setup, serves readiness, verifies steps through the terminal, a
 
     const terminal = await openTerminal(base)
     terminal.ws.send("echo marker-$((40+2))\n")
-    terminal.ws.send("cd journal && git init -q && git add day1.md && git commit -q -m 'first' && echo committed\n")
-    await sleep(700)
-    assert.match(terminal.read(), /marker-42/)
-    assert.match(terminal.read(), /committed/)
+    terminal.ws.send("cd journal && git init -q && git add day1.md && git commit -q -m 'first' && echo committed-$((40+2))\n")
+    await waitForOutput(terminal, "marker-42")
+    await waitForOutput(terminal, "committed-42")
     terminal.ws.close()
 
     for (const step of [1, 2, 3]) {
@@ -105,8 +113,7 @@ test("agent runs setup, serves readiness, verifies steps through the terminal, a
 
     // Reattaching to the same terminal id replays scrollback.
     const again = await openTerminal(base)
-    await sleep(100)
-    assert.match(again.read(), /marker-42/)
+    await waitForOutput(again, "marker-42")
     again.ws.close()
 
     const state = await fetch(`${base}/state`).then((r) => r.json())
@@ -360,8 +367,8 @@ test("/ready is 200 while setup is still running and 500 with phase=failed when 
 
     const terminal = await openTerminal(base)
     terminal.ws.send("echo during-setup-$((1+1))\n")
-    await sleep(500)
-    assert.match(terminal.read(), /during-setup-2/, "the terminal is usable before setup finishes")
+    await waitForOutput(terminal, "during-setup-2")
+    assert.equal(agent.summary().setup.status, "running", "the terminal is usable before setup finishes")
     terminal.ws.close()
 
     await agent.settled()
@@ -372,6 +379,59 @@ test("/ready is 200 while setup is still running and 500 with phase=failed when 
     assert.equal(failed.ready, false)
     assert.equal(failed.setup.status, "failed")
     assert.equal(failed.failure.component, "setup")
+  } finally {
+    agent?.shutdown()
+    await staged.cleanup()
+  }
+})
+
+test("/ready?for=terminal lets a learner in although setup failed at once or the editor never starts", async () => {
+  for (const { slug, setup, component } of [
+    { slug: "git/first-commit", setup: "echo broken\nexit 1\n", component: "setup" },
+    { slug: "react/welcome-message", setup: "exit 0\n", component: "editor" },
+  ]) {
+    const staged = await stageScenario(slug)
+    await writeFile(resolve(staged.scenarioDir, "scripts/setup.sh"), setup)
+    let agent
+    try {
+      const started = await startAgent(staged.scenarioDir, { openvscodeBin: "/nonexistent/openvscode-server" })
+      agent = started.agent
+      const get = async (path) => {
+        const response = await fetch(`${started.base}${path}`)
+        return { status: response.status, body: await response.json() }
+      }
+      const deadline = Date.now() + 5000
+      while ((await get("/ready")).body.phase !== "failed" && Date.now() < deadline) await sleep(20)
+      const detailed = await get("/ready")
+      assert.equal(detailed.status, 500)
+      assert.equal(detailed.body.failure.component, component)
+      const probe = await get("/ready?for=terminal")
+      assert.equal(probe.status, 200)
+      assert.equal(probe.body.phase, "failed", "the body stays the detailed one")
+      agent.state.workspaceReady = false
+      assert.equal((await get("/ready?for=terminal")).status, 503)
+    } finally {
+      agent?.shutdown()
+      await staged.cleanup()
+    }
+  }
+})
+
+test("leaving the shell closes its socket, and the same id then gets a fresh shell", async () => {
+  const staged = await stageScenario()
+  let agent
+  try {
+    const started = await startAgent(staged.scenarioDir)
+    agent = started.agent
+    const first = await openTerminal(started.base, "1")
+    const closed = new Promise((resolve) => (first.ws.onclose = resolve))
+    first.ws.send("exit\n")
+    const event = await Promise.race([closed, sleep(5000).then(() => assert.fail("socket still open after exit"))])
+    assert.equal(event.code, 1000)
+    const second = await openTerminal(started.base, "1")
+    second.ws.send("echo fresh-$((40+2))\n")
+    await waitForOutput(second, "fresh-42")
+    second.ws.close()
   } finally {
     agent?.shutdown()
     await staged.cleanup()

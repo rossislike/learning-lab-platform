@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { stripAnsi } from "../lib/text";
 import { Markdown } from "./Markdown";
 import type { Lab, StepFeedback } from "../lib/useScenarioSession";
@@ -21,7 +22,14 @@ type Props = {
   onNext: () => void;
   onRun?: (command: string) => void;
   statusLine?: string | null;
+  /** Where to go from the finish page. */
+  finishLinks?: ReactNode;
 };
+
+/** The result sits below the step text, which may be scrolled out of view. */
+function showFeedback(element: HTMLDivElement | null) {
+  element?.scrollIntoView({ block: "nearest" });
+}
 
 export function InstructionPane({
   lab,
@@ -39,6 +47,7 @@ export function InstructionPane({
   onNext,
   onRun,
   statusLine,
+  finishLinks,
 }: Props) {
   const onIntro = currentStep === 0;
   const onFinish = currentStep > stepCount;
@@ -48,13 +57,13 @@ export function InstructionPane({
 
   return (
     <aside className="instructions">
-      <div className="instructions-scroll">
+      <div className="instructions-scroll" key={currentStep}>
         <header className="instructions-header">
           <h1 className="scenario-title">{lab.title}</h1>
           {step ? <p className="step-subtitle">{step.title}</p> : null}
         </header>
         {stepCount > 0 ? (
-          <div className="step-dots" aria-label={`Step ${Math.min(Math.max(currentStep, 0), stepCount)} of ${stepCount}`}>
+          <div className="step-dots" role="img" aria-label={`Step ${Math.min(Math.max(currentStep, 0), stepCount)} of ${stepCount}`}>
             <span className="step-rule" />
             <span className="step-dot-row">
               {Array.from({ length: stepCount }, (_, index) => {
@@ -72,16 +81,20 @@ export function InstructionPane({
         ) : null}
         {onIntro && !lab.intro ? <p className="muted">{lab.summary}</p> : null}
         <Markdown content={content} onRun={onRun} />
-        {feedback && feedback.stepIndex === currentStep ? (
-          <div className={`verify ${feedback.result.passed ? "verify-pass" : "verify-fail"}`}>
-            <strong>{feedback.result.passed ? "Check passed" : "Not yet"}</strong>
-            {feedback.note ? <p>{feedback.note}</p> : null}
-            {feedback.result.output ? <pre>{stripAnsi(feedback.result.output)}</pre> : null}
-          </div>
-        ) : null}
+        {/* Always mounted: screen readers announce changes inside a live region, not its arrival. */}
+        <div role="status">
+          {feedback && feedback.stepIndex === currentStep ? (
+            <div ref={showFeedback} className={`verify ${feedback.result.passed ? "verify-pass" : "verify-fail"}`}>
+              <strong>{feedback.result.passed ? "Check passed" : "Not yet"}</strong>
+              {feedback.note ? <p>{feedback.note}</p> : null}
+              {feedback.result.output ? <pre>{stripAnsi(feedback.result.output)}</pre> : null}
+            </div>
+          ) : null}
+        </div>
+        {onFinish && finishLinks ? <nav className="finish-links" aria-label="What next">{finishLinks}</nav> : null}
       </div>
       <footer className="instructions-footer">
-        <span className="muted small">{statusLine ?? ""}</span>
+        <span className="muted small" role="status">{statusLine ?? ""}</span>
         <div className="instructions-buttons">
           {onIntro ? (
             <button className="button button-primary" onClick={onStart} disabled={!canStart || busy}>

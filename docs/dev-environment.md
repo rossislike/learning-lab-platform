@@ -180,7 +180,10 @@ npm run deploy:dev -- teardown    # before infra:dev:destroy (see Operating)
 Every step reads `terraform output -json` from the dev root, so nothing
 environment-specific is written into the repository. `main` deploys to dev
 (CI, below); there is no promotion pipeline. Convex goes first in
-`all` so the deployment already holds the runner secret the new pods use.
+`all` so the deployment already holds the runner secret the new pods use and
+accepts what the new dispatcher sends. Roll back in the reverse order (`chart`,
+then `convex`): Convex refuses arguments it does not know, so a dispatcher
+newer than its Convex cannot start sessions.
 
 Image tags are the commit SHA (`IMAGE_TAG` overrides it; CI sets it to the
 commit); a dirty working tree gets `<sha>-dirty-<unix time>` so a tag never

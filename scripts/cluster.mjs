@@ -19,6 +19,9 @@ import { readEnvLocalValue } from "./env-local.mjs";
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CLUSTER = "learning-lab";
+// Named on every helm/kubectl call: the current context may be another cluster
+// (deploy:dev switches it to EKS), and local values must never reach that one.
+const CONTEXT = `kind-${CLUSTER}`;
 const RELEASE = "learning-lab";
 const NAMESPACE = "learning-lab";
 const SESSIONS_NAMESPACE = "sessions";
@@ -46,6 +49,9 @@ function run(command, args, { capture = false, env, allowFailure = false } = {})
     });
   });
 }
+
+const helm = (args, options) => run("helm", ["--kube-context", CONTEXT, ...args], options);
+const kubectl = (args, options) => run("kubectl", ["--context", CONTEXT, ...args], options);
 
 async function requireTools() {
   const checks = [
@@ -98,7 +104,7 @@ async function loadImages() {
  * revision when there is one, otherwise uninstall so the install can start over.
  */
 async function recoverPendingRelease() {
-  const { code, stdout } = await run("helm", ["status", "-n", NAMESPACE, RELEASE, "-o", "json"], { capture: true, allowFailure: true });
+  const { code, stdout } = await helm(["status", "-n", NAMESPACE, RELEASE, "-o", "json"], { capture: true, allowFailure: true });
   if (code !== 0) return; // not installed yet
   let status;
   try {
@@ -110,8 +116,8 @@ async function recoverPendingRelease() {
   if (!["pending-install", "pending-upgrade", "pending-rollback"].includes(state)) return;
   const revision = Number(status?.version ?? 1);
   console.log(`[cluster] release ${RELEASE} is ${state} (revision ${revision}); recovering`);
-  if (revision > 1) await run("helm", ["rollback", "-n", NAMESPACE, RELEASE, String(revision - 1), "--wait", "--timeout", "120s"]);
-  else await run("helm", ["uninstall", "-n", NAMESPACE, RELEASE, "--wait"]);
+  if (revision > 1) await helm(["rollback", "-n", NAMESPACE, RELEASE, String(revision - 1), "--wait", "--timeout", "120s"]);
+  else await helm(["uninstall", "-n", NAMESPACE, RELEASE, "--wait"]);
 }
 
 async function deployChart() {
@@ -119,7 +125,7 @@ async function deployChart() {
   await recoverPendingRelease();
   // --set-string: these values are opaque strings (a URL with ":" and "//", a
   // secret that may look like a number or contain ","), never YAML to parse.
-  await run("helm", [
+  await helm([
     "upgrade", "--install", RELEASE, "deploy/helm/learning-lab",
     "--namespace", NAMESPACE, "--create-namespace",
     "--set-string", `convexUrl=${escapeSetValue(convexUrl)}`,
@@ -130,9 +136,9 @@ async function deployChart() {
     "--wait", "--timeout", "180s",
   ]);
   // Pick up new image contents under the same tag.
-  await run("kubectl", ["-n", NAMESPACE, "rollout", "restart", "deployment/llp-dispatcher", "deployment/llp-gateway"]);
-  await run("kubectl", ["-n", NAMESPACE, "rollout", "status", "deployment/llp-dispatcher", "--timeout=120s"]);
-  await run("kubectl", ["-n", NAMESPACE, "rollout", "status", "deployment/llp-gateway", "--timeout=120s"]);
+  await kubectl(["-n", NAMESPACE, "rollout", "restart", "deployment/llp-dispatcher", "deployment/llp-gateway"]);
+  await kubectl(["-n", NAMESPACE, "rollout", "status", "deployment/llp-dispatcher", "--timeout=120s"]);
+  await kubectl(["-n", NAMESPACE, "rollout", "status", "deployment/llp-gateway", "--timeout=120s"]);
 }
 
 /** Helm's --set grammar treats "," and "\\" specially even with --set-string; escape them. */
@@ -141,14 +147,14 @@ function escapeSetValue(value) {
 }
 
 async function status() {
-  await run("kubectl", ["get", "pods", "-n", NAMESPACE, "-o", "wide"], { allowFailure: true });
-  await run("kubectl", ["get", "pods", "-n", SESSIONS_NAMESPACE, "-o", "wide"], { allowFailure: true });
-  await run("kubectl", ["-n", NAMESPACE, "logs", "deployment/llp-dispatcher", "--tail=20"], { allowFailure: true });
-  await run("kubectl", ["-n", NAMESPACE, "logs", "deployment/llp-gateway", "--tail=20"], { allowFailure: true });
+  await kubectl(["get", "pods", "-n", NAMESPACE, "-o", "wide"], { allowFailure: true });
+  await kubectl(["get", "pods", "-n", SESSIONS_NAMESPACE, "-o", "wide"], { allowFailure: true });
+  await kubectl(["-n", NAMESPACE, "logs", "deployment/llp-dispatcher", "--tail=20"], { allowFailure: true });
+  await kubectl(["-n", NAMESPACE, "logs", "deployment/llp-gateway", "--tail=20"], { allowFailure: true });
 }
 
 async function logs() {
-  await run("kubectl", ["-n", NAMESPACE, "logs", "-f", "-l", "app.kubernetes.io/part-of=learning-lab", "--all-containers", "--prefix", "--tail=50"]);
+  await kubectl(["-n", NAMESPACE, "logs", "-f", "-l", "app.kubernetes.io/part-of=learning-lab", "--all-containers", "--prefix", "--tail=50"]);
 }
 
 async function main(argv) {

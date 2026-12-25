@@ -148,6 +148,25 @@ export async function loadScenario(manifestPath, { manifestSchema, areaSlug } = 
   };
 }
 
+// Installs, builds and test runs write these into a scenario's workspace/;
+// nobody authors them.
+const GENERATED_DIRECTORIES = new Set(["node_modules", "dist", "build"]);
+const GENERATED_FILE = /^(\.DS_Store|\.vitest-report\.json|vite\.config\.d\.ts|.*\.tsbuildinfo)$/;
+
+/**
+ * Whether anyone wrote something under this directory. Git leaves ignored
+ * build output behind when it removes a scenario or an area (switching
+ * branches); a directory with nothing else in it is not a broken scenario.
+ */
+async function holdsAuthoredFiles(directory) {
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      if (!GENERATED_DIRECTORIES.has(entry.name) && (await holdsAuthoredFiles(resolve(directory, entry.name)))) return true;
+    } else if (!GENERATED_FILE.test(entry.name)) return true;
+  }
+  return false;
+}
+
 export async function loadCatalog(root = scenariosRoot) {
   const manifestSchema = await loadSchema("manifest.schema.json");
   const areaSchema = await loadSchema("area.schema.json");
@@ -163,6 +182,7 @@ export async function loadCatalog(root = scenariosRoot) {
     const areaDir = resolve(root, areaEntry.name);
     const areaPath = resolve(areaDir, "area.json");
     if (!(await pathExists(areaPath))) {
+      if (!(await holdsAuthoredFiles(areaDir))) continue;
       fail(`scenarios/${areaEntry.name}/ has no area.json`);
     }
     const area = await readJson(areaPath);
@@ -178,6 +198,7 @@ export async function loadCatalog(root = scenariosRoot) {
     for (const scenarioEntry of scenarioEntries) {
       const manifestPath = resolve(areaDir, scenarioEntry.name, "manifest.json");
       if (!(await pathExists(manifestPath))) {
+        if (!(await holdsAuthoredFiles(resolve(areaDir, scenarioEntry.name)))) continue;
         fail(`scenarios/${areaEntry.name}/${scenarioEntry.name}/ has no manifest.json`);
       }
       const scenario = await loadScenario(manifestPath, { manifestSchema, areaSlug: area.slug });

@@ -1,7 +1,8 @@
 // The session agent: one HTTP(+WebSocket) server per learner session pod.
 //
 //   GET  /healthz                 liveness
-//   GET  /ready                   readiness + endpoint summary (dispatcher/gateway poll this)
+//   GET  /ready                   readiness + endpoint summary (the shell polls this)
+//   GET  /ready?for=terminal      same body, 200 once a terminal can be opened (the kubelet's readiness probe)
 //   GET  /state                   full agent state (debugging only; the frontend reads Convex)
 //   GET  /steps/setup             scenario setup status (runs in the background at start)
 //   POST /steps/:i/open           run step i's setup script (once; re-runnable after a failure)
@@ -18,7 +19,9 @@
 // "ready" (200). Setup is not gated: it runs in the background and its status
 // is in `setup`; the preview starts once setup has passed and its status is
 // in `preview`. `phase` becomes "failed" (500, with `failure`) when setup
-// exits non-zero or the editor/preview process gives up.
+// exits non-zero or the editor/preview process gives up. With `?for=terminal`
+// only the workspace counts: a pod whose setup or editor failed must still
+// become Ready, or the learner is never let in to see why.
 
 import { createServer } from "node:http"
 import { mkdir, readFile } from "node:fs/promises"
@@ -301,6 +304,7 @@ export function createAgent({
       if (pathname === "/healthz") return json(res, 200, { ok: true })
       if (pathname === "/ready") {
         const body = summary()
+        if (url.searchParams.get("for") === "terminal") return json(res, state.workspaceReady ? 200 : 503, body)
         return json(res, body.phase === "ready" ? 200 : body.phase === "failed" ? 500 : 503, body)
       }
       if (pathname === "/state") {
@@ -381,7 +385,13 @@ export function createAgent({
       }
       terminal.write(data)
     })
-    ws.on("close", detach)
+    // `exit` ends the shell, not the tab: closing the socket makes the client
+    // reconnect, and getOrCreate then starts a new shell under the same id.
+    const detachExit = terminal.onExit(() => ws.close(1000, "shell exited"))
+    ws.on("close", () => {
+      detach()
+      detachExit()
+    })
     ws.on("error", () => {})
   }
 
@@ -422,10 +432,12 @@ export function createAgent({
     return setupPromise ?? Promise.resolve()
   }
 
+  /** Resolves when every shell has left; a shell gets SIGKILL if it ignores the hangup. */
   function shutdown() {
-    terminals.killAll()
+    const shellsGone = terminals.killAll()
     for (const process of processes) process.stop()
     server.close()
+    return shellsGone
   }
 
   return { server, state, start, settled, shutdown, summary }

@@ -204,6 +204,9 @@ export default defineSchema({
     createdAt: v.number(),
     updatedAt: v.number(),
     expiresAt: v.number(),
+    // When the dispatcher claimed the session (markStarting). The startup
+    // timeout runs from here: updatedAt moves on every launch attempt.
+    startingAt: v.optional(v.number()),
     startedAt: v.optional(v.number()),
     startupDurationMs: v.optional(v.number()),
     lastCheckStartedAt: v.optional(v.number()),
@@ -221,6 +224,9 @@ export default defineSchema({
     .index("by_lab", ["labId"])
     .index("by_session_owner", ["sessionOwnerKey"])
     .index("by_status", ["status"])
+    // Ended sessions whose pod still has to be removed (cleanedAt unset),
+    // without reading the history of cleaned ones.
+    .index("by_status_cleaned", ["status", "cleanedAt"])
     .index("by_expires_at", ["expiresAt"])
     .index("by_route", ["routeId"]),
 
@@ -315,6 +321,8 @@ export default defineSchema({
     .index("by_session", ["sessionId"])
     .index("by_lab", ["labId"])
     .index("by_session_owner", ["sessionOwnerKey"])
+    .index("by_lab_completed", ["labId", "completedAt"])
+    .index("by_owner_lab_completed", ["sessionOwnerKey", "labId", "completedAt"])
     .index("by_lab_and_learner", ["labId", "learnerLabel"]),
 
   runnerHeartbeats: defineTable({

@@ -24,6 +24,7 @@ import {
   type AgentSummary,
   type VerifyResult,
 } from "./gateway";
+import { workspaceEndpoints } from "./workspaceEndpoints";
 
 export type Lab = Doc<"labs">;
 export type Session = Doc<"sessions">;
@@ -50,11 +51,11 @@ function requireCode(code: string | undefined, scope: string) {
 }
 
 function isSettled(summary: AgentSummary | null) {
+  // A failed editor does not end the wait for setup, which START depends on.
+  if (!summary || summary.setup.status === "pending" || summary.setup.status === "running") return false;
   return (
-    summary?.phase === "failed" ||
-    (summary?.phase === "ready" &&
-      (summary.setup.status === "passed" || summary.setup.status === "none") &&
-      (!summary.preview.enabled || summary.preview.status === "running"))
+    summary.phase === "failed" ||
+    (summary.phase === "ready" && (!summary.preview.enabled || summary.preview.status === "running"))
   );
 }
 
@@ -74,9 +75,10 @@ export function useScenarioSession(lab: Lab | null | undefined, learnerLabel: st
   const requestGuard = useRef(false);
 
   const labId = lab?._id ?? null;
+  const available = lab?.status === "active";
   const view = useMemo(
-    () => deriveSessionView({ sessions, labId, requested, inFlight, pendingId, requestError }),
-    [sessions, labId, requested, inFlight, pendingId, requestError]
+    () => deriveSessionView({ sessions, labId, available, requested, inFlight, pendingId, requestError }),
+    [sessions, labId, available, requested, inFlight, pendingId, requestError]
   );
   const latestIdRef = useRef<Id<"sessions"> | null>(null);
   const liveIdRef = useRef<Id<"sessions"> | null>(null);
@@ -130,30 +132,35 @@ export function useScenarioSession(lab: Lab | null | undefined, learnerLabel: st
     const settle = (next: Omit<Access, "sessionId">) => {
       if (liveIdRef.current === null || liveIdRef.current === sessionId) setAccess({ sessionId, ...next });
     };
+    const connect = async (isSignedIn: () => boolean): Promise<Omit<Access, "sessionId">> => {
+      const [workspaceDenied, previewDenied] = await Promise.all([
+        fetchReady(workspaceUrl).then(
+          () => false,
+          (error: unknown) => {
+            if (isAccessDenied(error)) return true;
+            throw error;
+          }
+        ),
+        previewUrl ? probeEndpoint(previewUrl).then((probe) => probe.denied, () => false) : false,
+      ]);
+      if (!workspaceDenied && !previewDenied) return { state: "granted" };
+      const bundle = await issueBootstrap({ sessionId });
+      if (!isSignedIn()) throw new Error("You are signed out.");
+      const [workspace, preview] = await Promise.allSettled([
+        workspaceDenied ? bootstrapEndpoint(workspaceUrl, requireCode(bundle.codes.workspace, "workspace")) : null,
+        previewDenied && previewUrl ? bootstrapEndpoint(previewUrl, requireCode(bundle.codes.preview, "preview")) : null,
+      ]);
+      if (workspace.status === "rejected") return { state: "failed", error: errorMessage(workspace.reason) };
+      return {
+        state: "granted",
+        previewError:
+          preview.status === "rejected" ? `Could not authorize the preview: ${errorMessage(preview.reason)}` : undefined,
+      };
+    };
     void (async () => {
       try {
-        const [workspaceDenied, previewDenied] = await Promise.all([
-          fetchReady(workspaceUrl).then(
-            () => false,
-            (error: unknown) => {
-              if (isAccessDenied(error)) return true;
-              throw error;
-            }
-          ),
-          previewUrl ? probeEndpoint(previewUrl).then((probe) => probe.denied, () => false) : false,
-        ]);
-        if (!workspaceDenied && !previewDenied) return settle({ state: "granted" });
-        const bundle = await issueBootstrap({ sessionId });
-        const [workspace, preview] = await Promise.allSettled([
-          workspaceDenied ? bootstrapEndpoint(workspaceUrl, requireCode(bundle.codes.workspace, "workspace")) : null,
-          previewDenied && previewUrl ? bootstrapEndpoint(previewUrl, requireCode(bundle.codes.preview, "preview")) : null,
-        ]);
-        if (workspace.status === "rejected") return settle({ state: "failed", error: errorMessage(workspace.reason) });
-        settle({
-          state: "granted",
-          previewError:
-            preview.status === "rejected" ? `Could not authorize the preview: ${errorMessage(preview.reason)}` : undefined,
-        });
+        const endpoints = previewUrl ? [workspaceUrl, previewUrl] : [workspaceUrl];
+        settle(await workspaceEndpoints.whileOpening(endpoints, connect));
       } catch (error) {
         settle({ state: "failed", error: errorMessage(error) });
       } finally {
@@ -244,11 +251,16 @@ export function useScenarioSession(lab: Lab | null | undefined, learnerLabel: st
   const next = useCallback(async () => {
     if (!live || !lab) return;
     const step = lab.steps?.[currentStep - 1];
-    if (currentStep >= 1 && currentStep <= stepCount && step?.verify) {
+    // A step that already passed stays passed: after BACK, NEXT moves on
+    // instead of re-running a check that later steps may have undone.
+    const passed = steps?.results.some((row) => row.stepIndex === currentStep && row.status === "passed");
+    if (currentStep >= 1 && currentStep <= stepCount && step?.verify && !passed) {
       if (!workspaceUrl) return;
       const sessionId = live._id;
       setBusy("verify");
       setActionError(null);
+      // Cleared first, so a repeated failure is shown and announced again.
+      setFeedback(null);
       let result: VerifyResult;
       try {
         result = await verifyStepOnAgent(workspaceUrl, currentStep);
@@ -276,7 +288,7 @@ export function useScenarioSession(lab: Lab | null | undefined, learnerLabel: st
       if (!result.passed) return;
     }
     await goTo(Math.min(currentStep + 1, stepCount + 1));
-  }, [live, lab, currentStep, stepCount, workspaceUrl, goTo, accessLost]);
+  }, [live, lab, steps, currentStep, stepCount, workspaceUrl, goTo, accessLost]);
 
   const back = useCallback(() => goTo(Math.max(currentStep - 1, 0)), [goTo, currentStep]);
 
@@ -288,8 +300,9 @@ export function useScenarioSession(lab: Lab | null | undefined, learnerLabel: st
       try {
         await stopSession({ sessionId: session._id, reason: "Stopped by the learner" });
         // The grants are revoked by the stop; clearing the cookies is tidy-up.
-        if (session.workspaceUrl) void logoutEndpoint(session.workspaceUrl);
-        if (session.previewUrl) void logoutEndpoint(session.previewUrl);
+        const endpoints = [session.workspaceUrl, session.previewUrl].filter((url) => url !== undefined);
+        endpoints.forEach((url) => void logoutEndpoint(url));
+        workspaceEndpoints.forget(endpoints);
       } catch (error) {
         setActionError(`Could not stop the session: ${errorMessage(error)}`);
       } finally {

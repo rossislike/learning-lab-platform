@@ -112,14 +112,23 @@ export async function createKubernetesClient({ mode = "auto", namespace, config,
         let data = ""
         res.setEncoding("utf8")
         res.on("data", (chunk) => (data += chunk))
+        // A connection dropped mid-body never emits "end"; without this the
+        // tick would wait forever.
+        res.on("error", reject)
+        res.on("close", () => {
+          if (!res.complete) reject(new Error(`${method} ${path}: connection closed mid-response`))
+        })
         res.on("end", () => {
+          const failed = (res.statusCode ?? 500) >= 400
           let parsed = null
           try {
-            parsed = data ? JSON.parse(data) : null
+            parsed = JSON.parse(data)
           } catch {
-            parsed = { raw: data }
+            // Read as "no pod", a garbled answer would cost learners their sessions.
+            if (!failed) return reject(new Error(`${method} ${path} → ${res.statusCode}: the body is not JSON`))
+            parsed = data ? { raw: data } : null
           }
-          if ((res.statusCode ?? 500) >= 400) {
+          if (failed) {
             const detail = parsed?.message ?? (data ? data.slice(0, 300) : "(empty body)")
             reject(new KubernetesError(`${method} ${path} → ${res.statusCode}: ${detail}`, res.statusCode, parsed))
           } else {
@@ -149,17 +158,19 @@ export async function createKubernetesClient({ mode = "auto", namespace, config,
     },
     async listPods(labelSelector) {
       const { body } = await request("GET", pods, { query: labelSelector ? { labelSelector } : {} })
-      return body?.items ?? []
+      if (!Array.isArray(body?.items)) throw new Error(`GET ${pods}: the answer is not a pod list`)
+      return body.items
     },
     async createPod(manifest) {
       return (await request("POST", pods, { body: manifest })).body
     },
-    async deletePod(name, { gracePeriodSeconds = 10 } = {}) {
+    /** With `uid`, only that very pod: one that has since taken its name is left alone. */
+    async deletePod(name, { gracePeriodSeconds = 10, uid } = {}) {
       try {
-        await request("DELETE", `${pods}/${encodeURIComponent(name)}`, { body: { gracePeriodSeconds } })
+        await request("DELETE", `${pods}/${encodeURIComponent(name)}`, { body: { gracePeriodSeconds, ...(uid ? { preconditions: { uid } } : {}) } })
         return true
       } catch (error) {
-        if (error.status === 404) return false
+        if (error.status === 404 || (uid && error.status === 409)) return false
         throw error
       }
     },

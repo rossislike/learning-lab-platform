@@ -4,6 +4,7 @@ import {
   fetchReady,
   GatewayError,
   isAccessDenied,
+  logoutEndpoint,
   parseReadyBody,
   resizeFrame,
   terminalSocketUrl,
@@ -97,4 +98,17 @@ test("terminal socket URL and resize control frame", () => {
   const frame = resizeFrame(80, 24);
   assert.equal(frame[0], "\u0000");
   assert.deepEqual(JSON.parse(frame.slice(1)), { type: "resize", cols: 80, rows: 24 });
+});
+
+test("logoutEndpoint: only the gateway's 204 counts as a confirmed revocation", async () => {
+  for (const status of [200, 403, 404, 429, 502, 503]) {
+    respondWith(status, { error: "x" });
+    assert.equal(await logoutEndpoint("http://ws-r1.lab.localhost:8080"), false, String(status));
+  }
+  globalThis.fetch = async () => new Response(null, { status: 204 });
+  assert.equal(await logoutEndpoint("http://ws-r1.lab.localhost:8080"), true);
+  globalThis.fetch = async () => {
+    throw new TypeError("Failed to fetch");
+  };
+  assert.equal(await logoutEndpoint("http://ws-r1.lab.localhost:8080"), false);
 });

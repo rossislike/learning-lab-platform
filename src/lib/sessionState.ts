@@ -33,12 +33,31 @@ export type SessionPhase =
   | "blocked" // another scenario's session is active
   | "live" // the latest session for this scenario is active
   | "ended" // the latest session for this scenario is stopped/errored/expired
+  | "unavailable" // the scenario left the catalog and has no active session here
   | "idle"; // nothing for this scenario and nothing in flight (offer to start)
+
+/** Whether `/:area/:slug` names a scenario: the slug must exist in that area. */
+export function matchScenario(lab: { area?: string } | null | undefined, area: string) {
+  if (lab === undefined) return "loading";
+  return lab !== null && lab.area === area ? "found" : "unknown";
+}
+
+/** The scenario after `slug` in its area's list, skipping playgrounds. */
+export function nextScenario<L extends { slug: string; steps?: readonly unknown[] }>(
+  labs: readonly L[] | undefined,
+  slug: string
+): L | null {
+  const index = labs?.findIndex((lab) => lab.slug === slug) ?? -1;
+  if (!labs || index < 0) return null;
+  return labs.slice(index + 1).find((lab) => (lab.steps?.length ?? 0) > 0) ?? null;
+}
 
 export type SessionInput<S extends SessionLike> = {
   /** `sessions.list` result (newest first), undefined while loading. */
   sessions: readonly S[] | undefined;
   labId: string | null;
+  /** The scenario is in the catalog; an archived one only shows a session that is still active. */
+  available: boolean;
   /** The page already requested a session during this open (once-per-open guard). */
   requested: boolean;
   /** A `sessions.request` call is in flight. */
@@ -117,6 +136,7 @@ export function deriveSessionView<S extends SessionLike>(input: SessionInput<S>)
       usable: USABLE_STATUSES.has(live.status) && Boolean(live.workspaceUrl),
     };
   }
+  if (!input.available) return { ...view, phase: "unavailable" };
   if (waiting) return { ...view, phase: "requesting" };
   const requestError =
     input.requestError && input.requestError.latestId === (latest?._id ?? null) ? input.requestError.message : null;

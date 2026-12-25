@@ -5,6 +5,9 @@ import { InstructionPane } from "../components/InstructionPane";
 import { WorkspacePane, useWorkspace } from "../components/WorkspacePane";
 import { env } from "../lib/env";
 import { formatCountdown } from "../lib/format";
+import { matchScenario, nextScenario } from "../lib/sessionState";
+import { deriveShellStatus } from "../lib/shellStatus";
+import { stripAnsi } from "../lib/text";
 import { useNow } from "../lib/useNow";
 import { useScenarioSession } from "../lib/useScenarioSession";
 
@@ -16,16 +19,28 @@ export function ScenarioPage() {
 
 function ScenarioShell({ area, slug }: { area: string; slug: string }) {
   const lab = useQuery(api.labs.getBySlug, { slug });
-  const state = useScenarioSession(lab ?? null, env.defaultLearnerLabel);
+  const match = matchScenario(lab, area);
+  // A scenario opened under the wrong area gets no session requested for it.
+  const state = useScenarioSession(match === "found" ? lab : null, env.defaultLearnerLabel);
   const workspace = useWorkspace();
   const now = useNow(15_000);
+  const finished = Boolean(lab) && state.currentStep > state.stepCount;
+  const areaLabs = useQuery(api.labs.listByArea, finished ? { area } : "skip");
 
-  if (lab === undefined || state.loading) return <p className="muted">Loading…</p>;
-  if (lab === null || lab.area !== area) {
+  if (match === "unknown") {
     return (
       <section className="notice">
         <h1>Unknown scenario</h1>
         <p><Link to={`/${area}`}>Back</Link></p>
+      </section>
+    );
+  }
+  if (!lab || state.loading) return <p className="muted">Loading…</p>;
+  if (state.phase === "unavailable") {
+    return (
+      <section className="notice">
+        <h1>{lab.title} is no longer available</h1>
+        <p><Link to={`/${area}`}>See the other scenarios in this area</Link></p>
       </section>
     );
   }
@@ -47,39 +62,14 @@ function ScenarioShell({ area, slug }: { area: string; slug: string }) {
     actionError,
     actions,
   } = state;
-  const agentReady = agent?.phase === "ready";
-  const setupDone = agent ? agent.setup.status === "passed" || agent.setup.status === "none" : false;
-  const setupFailed = agent?.setup.status === "failed";
-  const canStart = Boolean(session && access.state === "granted" && agentReady && setupDone);
-  const connect = Boolean(state.usable && access.state === "granted");
-
-  let statusText = "Initialising scenario…";
-  if (phase === "blocked") statusText = "Another session is active.";
-  else if (phase === "request-error") statusText = requestError ?? "Could not request a session.";
-  else if (phase === "ended") statusText = endedReason ?? "This session has ended.";
-  else if (phase === "idle") statusText = "No session.";
-  else if (!session) statusText = "Requesting a session…";
-  else if (session.status === "requested" || session.status === "starting") statusText = "Initialising scenario… (starting the environment)";
-  else if (session.status === "stopping") statusText = "Stopping…";
-  else if (access.state === "bootstrapping") statusText = "Connecting to the workspace…";
-  else if (access.state === "failed") statusText = `Could not connect to the workspace: ${access.error ?? "unknown error"}`;
-  else if (agent?.phase === "failed") statusText = `Environment failed (${agent.failure?.component ?? "unknown"}): ${agent.failure?.output ?? ""}`;
-  else if (agent && agent.setup.status === "running") statusText = "Initialising scenario… (running setup)";
-  else if (setupFailed) statusText = "Scenario setup failed. Check the terminal.";
-  else if (agent && !agentReady) statusText = "Initialising scenario…";
-  else if (agent && agent.preview.enabled && agent.preview.status !== "running") statusText = "Ready — preview starting…";
-  else if (agent) statusText = "Ready.";
-
-  const preparing = phase === "requesting" || (phase === "live" && session?.status !== "stopping");
-  const startLabel = canStart
-    ? "START"
-    : setupFailed
-      ? "SETUP FAILED"
-      : agent?.phase === "failed"
-        ? "UNAVAILABLE"
-        : preparing
-          ? "PREPARING…"
-          : "START";
+  const status = deriveShellStatus({
+    phase,
+    sessionStatus: session?.status ?? null,
+    usable: state.usable,
+    access,
+    agent,
+  });
+  const next = nextScenario(areaLabs, slug);
 
   const countdown = session && session.status !== "stopping" ? formatCountdown(session.expiresAt - now) : null;
 
@@ -126,6 +116,22 @@ function ScenarioShell({ area, slug }: { area: string; slug: string }) {
           <button className="button button-small" onClick={actions.reconnect}>Reconnect</button>
         </div>
       ) : null}
+      {status.failure ? (
+        <div className="banner banner-error">
+          <div>
+            <span>{status.failure.message}</span>
+            {status.failure.output ? (
+              <details>
+                <summary>Show the output</summary>
+                <pre>{stripAnsi(status.failure.output)}</pre>
+              </details>
+            ) : null}
+          </div>
+          <button className="button button-small button-danger" disabled={busy !== null} onClick={() => void actions.stop()}>
+            Stop this session
+          </button>
+        </div>
+      ) : null}
       {actionError ? (
         <div className="banner banner-error">
           <span>{actionError}</span>
@@ -137,8 +143,8 @@ function ScenarioShell({ area, slug }: { area: string; slug: string }) {
           lab={lab}
           currentStep={currentStep}
           stepCount={stepCount}
-          canStart={canStart}
-          startLabel={startLabel}
+          canStart={status.canAct}
+          startLabel={status.startLabel}
           busy={busy !== null}
           checking={busy === "verify"}
           navigable={phase === "live"}
@@ -147,15 +153,26 @@ function ScenarioShell({ area, slug }: { area: string; slug: string }) {
           onStart={() => void actions.goTo(1)}
           onBack={() => void actions.back()}
           onNext={() => void actions.next()}
-          onRun={connect ? workspace.run : undefined}
-          statusLine={session && canStart ? null : statusText}
+          onRun={status.connect ? workspace.run : undefined}
+          statusLine={status.canAct ? null : status.text}
+          finishLinks={
+            <>
+              {next ? <Link className="button button-primary" to={`/${area}/${next.slug}`}>Next: {next.title}</Link> : null}
+              {next && phase === "live" ? (
+                <p className="muted small">
+                  This session keeps running, so you can still look around. The next scenario asks you to stop it before it starts.
+                </p>
+              ) : null}
+              <Link className="button" to={`/${area}`}>Back to all scenarios</Link>
+            </>
+          }
         />
         <WorkspacePane
           session={session}
           tabs={lab.tabs ?? ["terminal"]}
           agent={agent}
-          connect={connect}
-          statusText={statusText}
+          connect={status.connect}
+          statusText={status.text}
           countdown={countdown}
           onStop={() => void actions.stop()}
           onConnectionLost={actions.accessLost}

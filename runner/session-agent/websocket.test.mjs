@@ -199,6 +199,19 @@ test("protocol violations close with 1002 and oversize input with 1009", async (
   }
 })
 
+test("a peer that hangs up without a close frame is dropped at once", async () => {
+  const echo = await startEchoServer()
+  try {
+    const socket = await rawHandshake(echo.port)
+    const closed = once(echo.connections[0], "close")
+    socket.end() // FIN only: the browser is gone, the upgraded socket is half-open
+    const [code] = await Promise.race([closed, new Promise((_, reject) => setTimeout(() => reject(new Error("still open after 1 s")), 1000))])
+    assert.equal(code, 1006)
+  } finally {
+    await echo.close()
+  }
+})
+
 test("server pings are answered and silent peers are closed as idle", async () => {
   const echo = await startEchoServer()
   try {

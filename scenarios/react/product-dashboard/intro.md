@@ -14,4 +14,5 @@ every change you make. You will fix three problems:
 > `useCallback`) only when there is a measured problem. This exercise is about
 > understanding the mechanics.
 
-Click **START** to install dependencies and open the workspace.
+Dependencies are already being installed in the background. Click **START** when
+it lights up.

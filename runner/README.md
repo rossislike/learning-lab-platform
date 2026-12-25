@@ -17,7 +17,7 @@ OpenVSCode, and reports step results to Convex with a session-bound token.
 | Endpoint | Purpose |
 |---|---|
 | `GET /healthz` | Liveness. |
-| `GET /ready` | Readiness + summary: `phase` (`starting` → 503, `ready` → 200, `failed` → 500), `failure` (`{component, output}` or `null`), `setup`, `editor`, `preview`, `terminals`. Ready means the agent is listening, the workspace is prepared and, when the scenario has an editor tab, OpenVSCode answers. **Setup is not gated**: it runs in the background and its status is in `setup`; the preview starts once setup has passed and its status is in `preview`. `failed` means setup exited non-zero or the editor/preview process gave up. |
+| `GET /ready` | Readiness + summary: `phase` (`starting` → 503, `ready` → 200, `failed` → 500), `failure` (`{component, output}` or `null`), `setup`, `editor`, `preview`, `terminals`. Ready means the agent is listening, the workspace is prepared and, when the scenario has an editor tab, OpenVSCode answers. **Setup is not gated**: it runs in the background and its status is in `setup`; the preview starts once setup has passed and its status is in `preview`. `failed` means setup exited non-zero or the editor/preview process gave up. `GET /ready?for=terminal` returns the same body with 200 as soon as a terminal can be opened, whatever setup and the editor do. |
 | `GET /state` | Everything `/ready` has plus per-step records and setup output. **Debugging only** — the frontend reads step state from Convex (`steps.listForSession`), not from the pod. |
 | `GET /steps/setup` | Status and output of `setup.sh`, which starts automatically once the workspace is prepared. |
 | `POST /steps/:i/open` | Runs step *i*'s setup script and returns `{ ran, ok, output }`. Runs once on success; a failed run can be retried. 409 while the same step's setup is already running. |
@@ -60,11 +60,14 @@ What Phase 3 code may rely on:
   `/tmp` (`AGENT_ALLOWED_WORKSPACE_ROOTS`); the agent refuses to start
   otherwise. `workspace.user: root` is implemented by the dispatcher's
   `runAsUser: 0`; the agent then uses `HOME=/root`.
-- **Readiness:** poll `GET /ready` until `phase` is `ready` (HTTP 200) and
-  mark the session running; treat `failed` (HTTP 500, `failure.component` ∈
-  `setup | editor | preview`) as a session error. Do not wait for `setup` —
-  the shell shows setup status until it passes, and the preview tab appears
-  when `preview.status` is `running`.
+- **Readiness:** the pod's readiness probe is `GET /ready?for=terminal`, and a
+  Ready pod makes the session running. The shell then polls `GET /ready`: it
+  shows setup status until it passes, the editor and preview once their
+  `status` is `running`, and `failed` (HTTP 500, `failure.component` ∈
+  `setup | editor | preview`) as a banner with the output. A failure must not
+  keep the pod unready, or the learner would never see it.
+- **Shutdown:** on SIGTERM, shells get SIGHUP and, 1 s later, SIGKILL; the
+  agent exits once they are gone, after at most 3 s.
 - **Routing:** the `workspace` endpoint is the agent port (7000): `/pty`,
   `/steps/*`, `/editor/*` with WebSocket upgrade. The `preview` endpoint is
   `preview.port` from `/ready` (`react.previewPort`, 5173) on the pod IP.
@@ -126,11 +129,13 @@ Each tick, idempotent and safe to repeat after a crash:
    `sessions:updateRunnerMetadata` (routeId, podName, ports — written
    **before** the pod exists so a crash never leaves an unroutable pod) →
    create the pod (`pod-spec.mjs`). `starting` → wait for the kubelet Ready
-   condition (the readiness probe is the agent's `/ready`) → record `podIp`
+   condition (the agent's `/ready?for=terminal`) → record `podIp`
    (re-sending the routing metadata from the pod labels if Convex lost it) →
    `sessions:markRunning` with the `ws-`/`pv-` URLs. A pod that fails, or
    does not become ready within `DISPATCHER_STARTUP_TIMEOUT_MS`, is deleted
-   and the session errored.
+   and the session errored. A pod whose `SESSION_TOKEN` is no longer the
+   session's (dispatchers overlapped; compared by hash with `agentTokenHash`)
+   is replaced; one with the current token is left alone, whoever created it.
 4. `expired` → `sessions:markExpired`; `cleanup` → delete pod →
    `sessions:markCleaned`; session pods Convex no longer knows as active are
    deleted after a 60 s grace; a `running`/`checking`/`passed`/`failed`
@@ -186,7 +191,7 @@ never proxied:
 |---|---|
 | `GET /__llp/health` | Liveness (any host); request/denial stats only under the app host. |
 | `POST /__llp/bootstrap` `{code}` | Consumes a one-time code from `workspaceAccess:issueBootstrap` (exact `Origin` = `GATEWAY_APP_ORIGIN`, checked before anything is counted; JSON only, ≤ 4 KB; 20 failures/min per route and 200/min overall) and sets the host-only cookie `<grantId>.<verifier>` (`__Host-llp`, or `llp` when `GATEWAY_SECURE_COOKIES=false`). A rejected code is recorded as a session event by reason; the response is always a bare 401. |
-| `POST /__llp/logout` | Revokes the cookie's grant (exact `Origin` = app origin) and destroys that grant's open connections. |
+| `POST /__llp/logout` | Revokes the cookie's grant (exact `Origin` = app origin) and destroys that grant's open connections. 204 once revoked (or there was nothing to revoke); 503, with the cookie kept for a retry, when Convex did not confirm it. |
 | `GET /__llp/dev[?code=]` | Dev terminal page on workspace hosts when `GATEWAY_DEV_PAGE=true` (refused at startup unless `GATEWAY_SECURE_COOKIES=false`); `?code=` consumes a code first and only for a direct navigation (`Sec-Fetch-Site` absent, `none` or `same-site`). |
 
 Everything else: cookie → `workspaceAccess:checkGrant` (cached ≤ 5 s and
@@ -203,7 +208,8 @@ host); a request with no `Origin` passes only when it has no
 credential). Proxied connections are tracked per grant: logout destroys
 them, and a 5 s sweep re-validates every grant with live connections and
 destroys those no longer valid (stop/expire/error revoke all grants in
-Convex). Requests whose `Host` is exactly the app origin's host go to
+Convex). Whether or not Convex answers, a connection ends at its grant's
+expiry and 60 s after the last successful check. Requests whose `Host` is exactly the app origin's host go to
 `GATEWAY_APP_UPSTREAM` when set (the Vite dev server locally, with the
 original `Host` kept — Vite 7 only accepts hosts listed in
 `server.allowedHosts`); every other non-endpoint host is 404.

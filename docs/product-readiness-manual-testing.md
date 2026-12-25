@@ -1,5 +1,10 @@
 # Product Readiness Manual Testing
 
+> **Historical.** This describes the dashboard that the Phase 4 redesign
+> replaced; its screens, buttons and `VITE_*` gates no longer exist. For the
+> current product see [`README.md`](../README.md) and
+> [`ROADMAP.md`](../ROADMAP.md).
+
 Use this checklist to verify the Product Readiness work: personas, self-serve surface decision, hosted security gates, course/module structure, observability, and cost controls.
 
 ## Preflight

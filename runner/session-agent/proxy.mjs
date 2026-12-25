@@ -42,10 +42,19 @@ export function proxyHttp(req, res, { host = "127.0.0.1", port, timeoutMs = 60_0
     (upstreamRes) => {
       res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers)
       upstreamRes.pipe(res)
+      // pipe() never ends `res` when the upstream dies mid-body.
+      upstreamRes.on("close", () => {
+        if (!upstreamRes.complete) res.destroy()
+      })
     },
   )
   upstream.on("timeout", () => upstream.destroy(new Error("upstream timeout")))
+  // The client went away (closed tab, revoked grant): stop the upstream work too.
+  res.on("close", () => {
+    if (!res.writableFinished) upstream.destroy()
+  })
   upstream.on("error", (error) => {
+    if (res.destroyed) return
     if (res.headersSent) return res.destroy()
     res.writeHead(502, { "content-type": "text/plain" })
     res.end(`upstream unavailable: ${error.message}`)

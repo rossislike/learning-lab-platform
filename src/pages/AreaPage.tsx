@@ -7,7 +7,7 @@ export function AreaPage() {
   const { area: areaSlug = "" } = useParams();
   const area = useQuery(api.areas.getBySlug, { slug: areaSlug });
   const labs = useQuery(api.labs.listByArea, { area: areaSlug });
-  const progress = useQuery(api.progress.list);
+  const completedLabs = useQuery(api.progress.completedLabs);
 
   if (area === undefined || labs === undefined) return <p className="muted">Loading…</p>;
   if (area === null) {
@@ -19,11 +19,7 @@ export function AreaPage() {
     );
   }
 
-  const completed = new Set(
-    (progress ?? [])
-      .filter((record) => record.completedAt !== undefined)
-      .map((record) => String(record.labId))
-  );
+  const completed = new Set<string>(completedLabs ?? []);
   const playgrounds = labs.filter((lab) => (lab.steps?.length ?? 0) === 0);
   const scenarios = labs.filter((lab) => (lab.steps?.length ?? 0) > 0);
 

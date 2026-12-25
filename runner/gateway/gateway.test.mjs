@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { createServer, request as httpRequest } from "node:http"
+import { Agent, createServer, request as httpRequest } from "node:http"
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { resolve } from "node:path"
@@ -99,6 +99,7 @@ async function listen(server) {
 /** Upstream that echoes the request headers it received. */
 async function echoUpstream() {
   const server = createServer((req, res) => {
+    if (req.url === "/stream") return void res.writeHead(200).write("first chunk") // never ends
     res.writeHead(200, {
       "content-type": "application/json",
       "set-cookie": ["app=1; Path=/", "evil=1; Domain=lab.localhost", "__Host-llp=stolen; Path=/"],
@@ -384,7 +385,7 @@ test("the app upstream only answers the app host, with the original Host kept an
   }
 })
 
-test("grant caches never outlive the grant, and a revoked grant cuts live sockets", async () => {
+test("grant caches never outlive the grant, and a revoked grant cuts in-flight responses", async () => {
   const upstream = await echoUpstream()
   const convex = fakeConvex()
   convex.route.agentPort = upstream.port
@@ -399,21 +400,122 @@ test("grant caches never outlive the grant, and a revoked grant cuts live socket
     clock += 1000
     await call(gw.base, "/state", { headers: { host: gw.wsHost, cookie } })
     assert.equal(convex.calls.checkGrant, checks, "within TTL and expiry: cached")
-    clock += 600 // past the grant's expiry but within the 5 s TTL → re-checked
+    clock += 600 // past the cached expiry but within the 5 s TTL → re-checked
+    grant.expiresAt = clock + 60_000
     await call(gw.base, "/state", { headers: { host: gw.wsHost, cookie } })
     assert.equal(convex.calls.checkGrant, checks + 1)
 
-    // A proxied, kept-alive connection is destroyed when the grant is revoked out of band.
+    // A response still streaming is destroyed when the grant is revoked out of band.
     const { connect } = await import("node:net")
     const socket = connect(gw.port, "127.0.0.1")
     await new Promise((r) => socket.once("connect", r))
-    socket.write(`GET /state HTTP/1.1\r\nHost: ${gw.wsHost}\r\nCookie: ${cookie}\r\n\r\n`)
+    socket.write(`GET /stream HTTP/1.1\r\nHost: ${gw.wsHost}\r\nCookie: ${cookie}\r\n\r\n`)
     await new Promise((r) => socket.once("data", r))
     assert.equal(socket.destroyed, false)
     grant.status = "revoked"
     const closed = new Promise((r) => socket.once("close", r))
     await Promise.race([closed, new Promise((_, reject) => setTimeout(() => reject(new Error("socket not closed within 1 s")), 1000))])
     assert.ok(gw.gateway.stats.revokedSockets >= 1)
+  } finally {
+    await gw.close()
+    await upstream.close()
+  }
+})
+
+test("revoking one grant leaves other learners' requests on a shared connection alone", async () => {
+  // A load balancer reuses one keep-alive connection for many learners.
+  let releaseSlow
+  const upstreamServer = createServer((req, res) => {
+    if (req.url === "/slow") releaseSlow = () => res.end("done")
+    else res.end("ok")
+  })
+  const convex = fakeConvex()
+  convex.route.agentPort = await listen(upstreamServer)
+  const secondCode = "f".repeat(64)
+  convex.addCode("workspace", secondCode)
+  const gw = await startGateway(convex, { grantSweepMs: 60_000 })
+  const agent = new Agent({ keepAlive: true, maxSockets: 1 })
+  const sockets = new Set()
+  const get = (path, cookie) =>
+    new Promise((resolveGet, reject) => {
+      const req = httpRequest({ agent, host: "127.0.0.1", port: gw.port, path, headers: { host: gw.wsHost, cookie } }, (res) => {
+        let text = ""
+        res.on("data", (chunk) => (text += chunk))
+        res.on("end", () => resolveGet({ status: res.statusCode, text }))
+        res.on("error", reject)
+      })
+      req.on("socket", (socket) => sockets.add(socket))
+      req.on("error", reject)
+      req.end()
+    })
+  try {
+    const first = (await bootstrap(gw)).cookie
+    const second = (await bootstrap(gw, { code: secondCode })).cookie
+    for (let i = 0; i < 12; i += 1) assert.equal((await get("/x", first)).status, 200)
+    const slow = get("/slow", second)
+    while (!releaseSlow) await new Promise((r) => setTimeout(r, 5))
+    await call(gw.base, "/__llp/logout", { method: "POST", headers: { host: gw.wsHost, cookie: first, origin: APP_ORIGIN } })
+    releaseSlow()
+    assert.deepEqual(await slow, { status: 200, text: "done" })
+    assert.equal(sockets.size, 1, "all requests shared one connection")
+    assert.equal(gw.gateway.stats.revokedSockets, 0)
+  } finally {
+    agent.destroy()
+    await gw.close()
+    await new Promise((r) => upstreamServer.close(r))
+  }
+})
+
+test("during a control-plane outage live streams end at the grant's expiry, or after a minute unverified", async () => {
+  const upstream = await echoUpstream()
+  const { connect } = await import("node:net")
+  for (const { lifetimeMs, survivesMs, endsMs } of [
+    { lifetimeMs: 9_000, survivesMs: 8_000, endsMs: 9_000 },
+    { lifetimeMs: 3_600_000, survivesMs: 59_000, endsMs: 61_000 },
+  ]) {
+    const convex = fakeConvex()
+    convex.route.agentPort = upstream.port
+    const start = Date.now()
+    let clock = start
+    const gw = await startGateway(convex, { grantSweepMs: 3_600_000 }, () => clock)
+    try {
+      const { cookie } = await bootstrap(gw)
+      convex.grants.get("grant1abcdefghij").expiresAt = start + lifetimeMs
+      const socket = connect(gw.port, "127.0.0.1")
+      socket.write(`GET /stream HTTP/1.1\r\nHost: ${gw.wsHost}\r\nCookie: ${cookie}\r\n\r\n`)
+      await new Promise((r) => socket.once("data", r))
+      const closed = new Promise((r) => socket.once("close", r))
+      convex.query = async () => {
+        throw new Error("control plane unavailable")
+      }
+      clock = start + survivesMs
+      await gw.gateway.sweepGrants()
+      assert.equal(gw.gateway.stats.revokedSockets, 0)
+      clock = start + endsMs
+      await gw.gateway.sweepGrants()
+      assert.equal(gw.gateway.stats.revokedSockets, 1)
+      await closed
+    } finally {
+      await gw.close()
+    }
+  }
+  await upstream.close()
+})
+
+test("the grant sweep sees a revocation the request cache still hides", async () => {
+  const upstream = await echoUpstream()
+  const convex = fakeConvex()
+  convex.route.agentPort = upstream.port
+  const { connect } = await import("node:net")
+  const gw = await startGateway(convex, { grantSweepMs: 3_600_000 })
+  try {
+    const { cookie } = await bootstrap(gw)
+    const socket = connect(gw.port, "127.0.0.1")
+    socket.write(`GET /stream HTTP/1.1\r\nHost: ${gw.wsHost}\r\nCookie: ${cookie}\r\n\r\n`)
+    await new Promise((r) => socket.once("data", r))
+    convex.grants.get("grant1abcdefghij").status = "revoked"
+    await gw.gateway.sweepGrants() // well inside the 5 s cache
+    assert.equal(gw.gateway.stats.revokedSockets, 1)
   } finally {
     await gw.close()
     await upstream.close()
@@ -605,4 +707,146 @@ test("a cross-site dev-page code counts as denied", async () => {
   } finally {
     await gw.close()
   }
+})
+
+/** Opens the never-ending /stream response over a raw socket and waits for its first bytes. */
+async function openStream(gw, cookie) {
+  const { connect } = await import("node:net")
+  const socket = connect(gw.port, "127.0.0.1")
+  socket.on("error", () => {})
+  socket.write(`GET /stream HTTP/1.1\r\nHost: ${gw.wsHost}\r\nCookie: ${cookie}\r\n\r\n`)
+  await new Promise((r) => socket.once("data", r))
+  return { socket, closed: new Promise((r) => socket.once("close", () => r("closed"))) }
+}
+
+const after = (ms, value) => new Promise((r) => setTimeout(r, ms, value))
+
+test("a stream ends at its grant's expiry although the re-check never answers", async () => {
+  const upstream = await echoUpstream()
+  const convex = fakeConvex()
+  convex.route.agentPort = upstream.port
+  const gw = await startGateway(convex, { grantSweepMs: 30 })
+  try {
+    const { cookie } = await bootstrap(gw)
+    const expiresAt = Date.now() + 400
+    convex.grants.get("grant1abcdefghij").expiresAt = expiresAt
+    const { closed } = await openStream(gw, cookie)
+    const query = convex.query
+    let hanging = 0
+    convex.query = async () => {
+      hanging += 1
+      return new Promise(() => {})
+    }
+    assert.equal(await Promise.race([closed, after(5000, "still open")]), "closed")
+    assert.ok(Date.now() >= expiresAt - 5, "not before the expiry")
+    assert.equal(hanging, 1, "a sweep was in progress at the expiry")
+    convex.query = query
+  } finally {
+    await gw.close()
+    await upstream.close()
+  }
+})
+
+test("a stream ends exactly one minute after the last successful check, and a check renews it", async (t) => {
+  const upstream = await echoUpstream()
+  const convex = fakeConvex()
+  convex.route.agentPort = upstream.port
+  let clock = Date.now()
+  const gw = await startGateway(convex, { grantSweepMs: 3_600_000 }, () => clock)
+  try {
+    const { cookie } = await bootstrap(gw)
+    convex.grants.get("grant1abcdefghij").expiresAt = clock + 3_600_000
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const { closed } = await openStream(gw, cookie)
+    clock += 40_000
+    await gw.gateway.sweepGrants()
+    clock += 59_999
+    t.mock.timers.tick(59_999)
+    assert.equal(gw.gateway.stats.revokedSockets, 0)
+    clock += 1
+    t.mock.timers.tick(1)
+    assert.equal(gw.gateway.stats.revokedSockets, 1)
+    await closed
+  } finally {
+    t.mock.timers.reset()
+    await gw.close()
+    await upstream.close()
+  }
+})
+
+test("a logout Convex did not confirm answers 503 and keeps the cookie; the retry revokes", async () => {
+  const upstream = await echoUpstream()
+  const convex = fakeConvex()
+  convex.route.agentPort = upstream.port
+  const gw = await startGateway(convex)
+  try {
+    const { cookie } = await bootstrap(gw)
+    const { closed } = await openStream(gw, cookie)
+    const logout = () => call(gw.base, "/__llp/logout", { method: "POST", headers: { host: gw.wsHost, cookie, origin: APP_ORIGIN } })
+    const mutation = convex.mutation
+    convex.mutation = async () => {
+      throw new Error("control plane unavailable")
+    }
+    const refused = await logout()
+    assert.equal(refused.status, 503)
+    assert.deepEqual(refused.setCookies(), [])
+    assert.equal(refused.headers["access-control-allow-origin"], APP_ORIGIN, "the app can read the status")
+    assert.equal(await Promise.race([closed, after(1000, "still open")]), "closed", "live streams end anyway")
+    convex.mutation = mutation
+    const confirmed = await logout()
+    assert.equal(confirmed.status, 204)
+    assert.match(confirmed.setCookies()[0], /Max-Age=0/)
+    assert.equal((await call(gw.base, "/state", { headers: { host: gw.wsHost, cookie } })).status, 401)
+  } finally {
+    await gw.close()
+    await upstream.close()
+  }
+})
+
+test("a client that leaves during admission is neither tracked nor proxied", async () => {
+  let upstreamHits = 0
+  const upstreamServer = createServer((_req, res) => {
+    upstreamHits += 1
+    res.end("ok")
+  })
+  upstreamServer.on("connection", () => (upstreamHits += 1))
+  const { connect } = await import("node:net")
+  const upgrade = "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+  const agentPort = await listen(upstreamServer)
+  for (const extra of ["", upgrade]) {
+    const convex = fakeConvex()
+    convex.route.agentPort = agentPort
+    const gw = await startGateway(convex, { grantSweepMs: 3_600_000 })
+    const serverSockets = []
+    gw.gateway.server.on("connection", (socket) => serverSockets.push(socket))
+    try {
+      const { cookie } = await bootstrap(gw)
+      const query = convex.query
+      let resolving, release
+      const reached = new Promise((r) => (resolving = r))
+      convex.query = async function (path, args) {
+        if (path === "workspaceAccess:resolveRoute") {
+          resolving()
+          await new Promise((r) => (release = r))
+        }
+        return await query.call(this, path, args)
+      }
+      const client = connect(gw.port, "127.0.0.1")
+      client.write(`GET /pty?id=1 HTTP/1.1\r\nHost: ${gw.wsHost}\r\nCookie: ${cookie}\r\nOrigin: ${APP_ORIGIN}\r\n${extra}\r\n`)
+      await reached
+      const served = serverSockets.at(-1)
+      const gone = new Promise((r) => served.once("close", r))
+      client.resetAndDestroy()
+      await gone
+      release()
+      await after(20)
+      const checks = convex.calls.checkGrant
+      await gw.gateway.sweepGrants()
+      assert.equal(convex.calls.checkGrant, checks, "nothing left to re-check")
+      assert.equal(upstreamHits, 0)
+    } finally {
+      await gw.close()
+    }
+  }
+  await new Promise((r) => upstreamServer.close(r))
 })

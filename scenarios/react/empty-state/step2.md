@@ -12,14 +12,12 @@ Save, check the **Preview**, then click **NEXT** to run the checks.
 <details>
 <summary>Hint</summary>
 
-Conditional rendering in JSX usually looks like one of:
+To show one thing *instead of* another, use a conditional expression:
 
 ```jsx
 {tasks.length === 0 ? <p>…</p> : <ul>…</ul>}
 ```
 
-```jsx
-{tasks.length === 0 && <p>…</p>}
-```
+(`condition && <p>…</p>` adds the message but leaves the empty list beside it.)
 
 </details>

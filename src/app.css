@@ -111,17 +111,23 @@ h1, h2, h3 { margin: 0; font-weight: 600; }
 .button-small { padding: 6px 12px; font-size: 12px; }
 .button-danger { border-color: #8a3a3a; color: #ffb4b4; background: transparent; }
 .button-danger:hover { background: #3a1f1f; }
-.admin .button-danger { color: var(--bad); border-color: var(--bad); }
-.admin .button-danger:hover { background: #fdeaea; }
+/* The default danger colours are for the dark workspace bar. */
+.admin .button-danger, .banner .button-danger { color: #a32c2c; border-color: #a32c2c; }
+.admin .button-danger:hover, .banner .button-danger:hover { background: #fbdcdc; }
 
-/* Scenario shell */
-.shell { flex: 1; display: flex; flex-direction: column; min-height: calc(100vh - var(--topbar)); }
-.shell-panes { flex: 1; display: grid; grid-template-columns: minmax(320px, 30%) 1fr; min-height: 0; }
+/* Scenario shell: exactly the height left under the top bar, so long steps scroll
+   inside the instructions and NEXT and the terminal stay in view. */
+.shell { display: flex; flex-direction: column; height: calc(100vh - var(--topbar)); height: calc(100dvh - var(--topbar)); }
+.shell-panes { flex: 1; display: grid; grid-template-columns: minmax(320px, 30%) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); min-height: 0; }
 .banner {
   display: flex; justify-content: space-between; align-items: center; gap: 12px;
   background: #fff6d8; border-bottom: 1px solid #f1dc9a; padding: 8px 20px; font-size: 14px;
 }
 .banner-error { background: #fdeaea; border-color: #f0bcbc; }
+.banner .button { flex: none; }
+.banner details { margin-top: 4px; font-size: 13px; }
+.banner summary { cursor: pointer; }
+.banner pre { max-height: 200px; overflow: auto; margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-size: 12px; }
 
 .instructions { background: var(--surface); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
 .instructions-scroll { flex: 1; overflow: auto; padding: 22px 24px 16px; }
@@ -137,6 +143,8 @@ h1, h2, h3 { margin: 0; font-weight: 600; }
 .instructions-footer {
   border-top: 1px solid var(--line); padding: 12px 24px; display: flex; justify-content: space-between; align-items: center; gap: 12px;
 }
+.finish-links { border-top: 1px solid var(--line); padding-top: 14px; display: flex; flex-direction: column; gap: 6px; }
+.finish-links .button { text-decoration: none; text-align: center; }
 .instructions-buttons { display: flex; gap: 10px; margin-left: auto; }
 
 .markdown { font-size: 15px; color: var(--ink); }
@@ -160,6 +168,7 @@ h1, h2, h3 { margin: 0; font-weight: 600; }
   font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 3px; cursor: pointer; opacity: 0; transition: opacity 120ms;
 }
 .codeblock:hover .codeblock-run, .codeblock-run:focus { opacity: 1; }
+@media (hover: none) { .codeblock-run { opacity: 1; } }
 .verify { border-radius: 3px; padding: 10px 12px; margin: 6px 0 14px; font-size: 14px; }
 .verify pre { white-space: pre-wrap; margin: 8px 0 0; font-family: var(--mono); font-size: 12px; }
 .verify-pass { background: #e8f7ee; border: 1px solid #b7e2c6; color: #19603a; }
@@ -174,6 +183,7 @@ h1, h2, h3 { margin: 0; font-weight: 600; }
   background: transparent; border: 0; color: #cfd2d8; padding: 0 14px; font-size: 13px; cursor: pointer;
   border-bottom: 2px solid transparent;
 }
+.tab:disabled { opacity: 0.4; cursor: default; }
 .tab.is-active { color: #fff; border-bottom-color: #fff; }
 .tab-add { color: #9aa0ad; font-size: 15px; padding: 0 10px; }
 .workspace-status { display: flex; align-items: center; gap: 12px; }
@@ -194,6 +204,6 @@ h1, h2, h3 { margin: 0; font-weight: 600; }
 .boot-log { margin: 0; font-family: var(--mono); font-size: 13px; color: #cfd2d8; white-space: pre-wrap; }
 
 @media (max-width: 900px) {
-  .shell-panes { grid-template-columns: 1fr; grid-template-rows: minmax(240px, 45%) 1fr; }
+  .shell-panes { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 45%) minmax(0, 1fr); }
   .instructions { border-right: 0; border-bottom: 1px solid var(--line); }
 }

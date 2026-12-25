@@ -2,6 +2,7 @@ import { useCallback, useRef, useState } from "react";
 import { Terminal, type TerminalHandle, type TerminalStatus } from "./Terminal";
 import { editorUrl } from "../lib/gateway";
 import type { AgentSummary } from "../lib/gateway";
+import { framePlaceholder } from "../lib/shellStatus";
 import type { Session } from "../lib/useScenarioSession";
 
 export type WorkspaceTab = { id: string; kind: "terminal" | "editor" | "preview"; label: string };
@@ -23,6 +24,8 @@ type Props = {
 // Endpoint content runs on its own host (ADR 0004), so allow-same-origin only
 // gives it its own origin; the sandbox still blocks top navigation of the app.
 const FRAME_SANDBOX = "allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads";
+
+const MAX_TERMINALS = 6;
 
 export type WorkspaceHandle = { run: (command: string) => void };
 
@@ -78,19 +81,32 @@ export function WorkspacePane({
   return (
     <section className="workspace">
       <div className="workspace-bar">
-        <div className="tabstrip" role="tablist">
-          {allTabs.map((tab) => (
-            <button
-              key={tab.id}
-              role="tab"
-              aria-selected={activeId === tab.id}
-              className={`tab ${activeId === tab.id ? "is-active" : ""}`}
-              onClick={() => setActiveId(tab.id)}
-            >
-              {tab.label}
-            </button>
-          ))}
-          <button className="tab tab-add" title="New terminal" onClick={() => { setTerminalCount((n) => Math.min(n + 1, 6)); setActiveId(`terminal-${Math.min(terminalCount + 1, 6)}`); }}>
+        <div className="tabstrip">
+          <div className="tabstrip" role="tablist" aria-label="Workspace">
+            {allTabs.map((tab) => (
+              <button
+                key={tab.id}
+                id={`tab-${tab.id}`}
+                role="tab"
+                aria-selected={activeId === tab.id}
+                aria-controls="workspace-panel"
+                className={`tab ${activeId === tab.id ? "is-active" : ""}`}
+                onClick={() => setActiveId(tab.id)}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+          <button
+            className="tab tab-add"
+            title={terminalCount < MAX_TERMINALS ? "New terminal" : `At most ${MAX_TERMINALS} terminals`}
+            aria-label="New terminal"
+            disabled={terminalCount >= MAX_TERMINALS}
+            onClick={() => {
+              setTerminalCount(terminalCount + 1);
+              setActiveId(`terminal-${terminalCount + 1}`);
+            }}
+          >
             +
           </button>
         </div>
@@ -104,7 +120,7 @@ export function WorkspacePane({
           ) : null}
         </div>
       </div>
-      <div className="workspace-body">
+      <div className="workspace-body" id="workspace-panel" role="tabpanel" aria-labelledby={`tab-${activeId}`}>
         {workspaceUrl
           ? terminalTabs.map((tab) => (
               <Terminal
@@ -140,7 +156,7 @@ export function WorkspacePane({
                 referrerPolicy="no-referrer"
               />
             ) : (
-              <div className="workspace-placeholder"><pre className="boot-log">Starting the editor…</pre></div>
+              <div className="workspace-placeholder"><pre className="boot-log">{framePlaceholder("editor", agent)}</pre></div>
             )}
           </div>
         ) : null}
@@ -156,7 +172,7 @@ export function WorkspacePane({
               />
             ) : (
               <div className="workspace-placeholder"><pre className="boot-log">
-                  {previewProblem ?? (agent?.setup.status === "running" ? "Installing dependencies…" : "Starting the preview…")}
+                  {previewProblem ?? framePlaceholder("preview", agent)}
                 </pre></div>
             )}
           </div>

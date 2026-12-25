@@ -226,6 +226,12 @@ async function smokeScenario(scenario, runner) {
         if (!before.stdout.trim()) {
           fail(`${stepTag} verify failed without printing guidance to stdout`);
         }
+        if (before.stdout.includes("\u001b[")) {
+          fail(`${stepTag} verify printed terminal colour codes; the learner sees its output as plain text`);
+        }
+        if (manifest.kind === "react" && !/^ +× .+\n +→ .+/m.test(before.stdout)) {
+          fail(`${stepTag} verify does not name the failing check and its reason\n${before.stdout}`);
+        }
       }
       if (step.solve) {
         const solved = assertNotTimedOut(await runner.run(step.solve, stepEnv), `${stepTag} solve`);

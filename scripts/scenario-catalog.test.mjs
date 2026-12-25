@@ -243,6 +243,28 @@ test("loadCatalog enforces the playground rule in both directions and displayOrd
   )
 })
 
+test("loadCatalog skips areas and scenarios of which only generated files are left, not authored ones", async () => {
+  const leftovers = {
+    "linux/area.json": linuxArea,
+    ...scenarioFiles("linux/demo", terminalScenario({ slug: "demo" })),
+    "linux/removed/workspace/node_modules/pkg/index.js": "",
+    "linux/removed/workspace/tsconfig.tsbuildinfo": "",
+    "linux/removed/workspace/dist/index.html": "",
+    "react-mid/old-exercise/workspace/vite.config.d.ts": "",
+  }
+  await withCatalog(leftovers, async (root) => {
+    const { areas, scenarios } = await loadCatalog(root)
+    assert.deepEqual(areas.map((area) => area.slug), ["linux"])
+    assert.deepEqual(scenarios.map((scenario) => scenario.manifest.slug), ["demo"])
+  })
+  await withCatalog({ ...leftovers, "linux/removed/workspace/src/App.jsx": "" }, (root) =>
+    assert.rejects(loadCatalog(root), /linux\/removed\/ has no manifest\.json/),
+  )
+  await withCatalog({ ...leftovers, "react-mid/old-exercise/intro.md": "" }, (root) =>
+    assert.rejects(loadCatalog(root), /react-mid\/ has no area\.json/),
+  )
+})
+
 test("loadCatalog rejects missing area.json, mismatched area slugs, and duplicate slugs", async () => {
   await withCatalog(
     { ...scenarioFiles("linux/demo", terminalScenario({ slug: "demo" })) },

@@ -105,3 +105,31 @@ test("proxyUpgrade relays a WebSocket to the upstream and fails fast when it is 
     await stop(front)
   }
 })
+
+test("proxyHttp ends the client's response when the upstream dies mid-body", async () => {
+  const upstream = createServer((_req, res) => {
+    res.writeHead(200, { "content-length": "100" })
+    res.write("partial", () => res.destroy())
+  })
+  const upstreamPort = await listen(upstream)
+  const front = createServer((req, res) => proxyHttp(req, res, { port: upstreamPort }))
+  const frontPort = await listen(front)
+  try {
+    const complete = await new Promise((resolve, reject) => {
+      const req = request({ host: "127.0.0.1", port: frontPort, path: "/" }, (res) => {
+        res.resume()
+        res.on("error", () => {})
+        res.on("close", () => resolve(res.complete))
+      })
+      req.on("error", reject)
+      req.end()
+      setTimeout(() => reject(new Error("response still open after 1 s")), 1000).unref()
+    })
+    assert.equal(complete, false)
+  } finally {
+    for (const server of [front, upstream]) {
+      server.closeAllConnections()
+      await new Promise((resolve) => server.close(resolve))
+    }
+  }
+})

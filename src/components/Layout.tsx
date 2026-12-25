@@ -1,15 +1,21 @@
-import { useEffect } from "react";
+import { Suspense, useEffect } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router";
 import { SignInButton, UserButton, useUser } from "@clerk/react";
 import { useConvexAuth, useMutation, useQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import { authConfigured, env } from "../lib/env";
+import { workspaceEndpoints } from "../lib/workspaceEndpoints";
 import { ErrorBoundary } from "./ErrorBoundary";
 
 function AccountControls() {
   const syncCurrent = useMutation(api.users.syncCurrent);
-  const { isSignedIn } = useUser();
+  const { isLoaded, isSignedIn, user } = useUser();
   const { isAuthenticated } = useConvexAuth();
+  const userId = user?.id ?? null;
+  useEffect(() => {
+    // Workspace cookies outlive the Clerk session unless they are revoked.
+    if (isLoaded) void workspaceEndpoints.setOwner(userId);
+  }, [isLoaded, userId]);
   useEffect(() => {
     // Only once Convex has the Clerk token; before that the mutation would run anonymously.
     if (isSignedIn && isAuthenticated) void syncCurrent({}).catch(() => undefined);
@@ -77,7 +83,11 @@ export function Layout() {
         </nav>
       </header>
       <main className="page">
-        <ErrorBoundary key={pathname}>{authConfigured ? <SignedInOutlet /> : <Outlet />}</ErrorBoundary>
+        <ErrorBoundary key={pathname}>
+          <Suspense fallback={<p className="muted">Loading…</p>}>
+            {authConfigured ? <SignedInOutlet /> : <Outlet />}
+          </Suspense>
+        </ErrorBoundary>
       </main>
     </div>
   );

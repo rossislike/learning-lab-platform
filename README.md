@@ -5,11 +5,11 @@ step-by-step instructions, plus OpenVSCode and a live preview for React
 exercises. Convex is the control plane; every learner session is a Kubernetes
 pod — `kind` locally, EKS in `dev`.
 
-> **Status (2026-10-27):** the platform is being redesigned. Phases 0–1 are
-> done (decisions, scenario catalog v2); Phase 2 (the session image and agent)
-> is code complete, pending an image build and Docker integration run; Phase 3
-> (Kubernetes dispatcher, gateway, kind + Helm) is code complete, pending a
-> cluster run; the Phase 4 shell is next. See [`ROADMAP.md`](ROADMAP.md) for the status board and
+> **Status (2026-12-25):** the redesign (phases 0–6) is complete and runs locally
+> on `kind`. The AWS `dev` environment is deliberately torn down; pushes to
+> `main` run the checks and skip the deploy until it is
+> [brought back](infra/aws/README.md#bringing-it-back). See
+> [`ROADMAP.md`](ROADMAP.md) for the status board and
 > [`docs/2026-10-22/redesign-plan.md`](docs/2026-10-22/redesign-plan.md) for
 > the design.
 

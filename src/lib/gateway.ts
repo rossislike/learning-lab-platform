@@ -86,8 +86,14 @@ export async function bootstrapEndpoint(endpointUrl: string, code: string) {
   if (response.status !== 204) throw new GatewayError(`bootstrap failed (${response.status})`, response.status);
 }
 
+/** Revoke this browser's grant on the endpoint host. True only when the gateway confirmed it. */
 export async function logoutEndpoint(endpointUrl: string) {
-  await fetch(`${origin(endpointUrl)}/__llp/logout`, { method: "POST", credentials: "include" }).catch(() => undefined);
+  try {
+    const response = await fetch(`${origin(endpointUrl)}/__llp/logout`, { method: "POST", credentials: "include" });
+    return response.status === 204;
+  } catch {
+    return false;
+  }
 }
 
 /** True when the endpoint host refuses this browser (cookie missing or revoked). */

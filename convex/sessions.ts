@@ -7,7 +7,7 @@ import {
   configuredHostedEnvironment,
 } from "./scenarioArtifactPolicy";
 import { resolveScenarioSessionSnapshot } from "./scenarioSessionPolicy";
-import { hashAgentToken, learnerOwnerKey, requireOperator, requireRunnerSecret, requireSessionOwner } from "./access";
+import { displayNameFor, hashAgentToken, learnerOwnerKey, requireOperator, requireRunnerSecret, requireSessionOwner } from "./access";
 import { isAllowedPodIp, ROUTE_ID_PATTERN } from "./accessPolicy";
 import {
   ACTIVE_SESSION_STATUSES,
@@ -18,8 +18,8 @@ import {
   canRequestStop,
   canUpdateRunnerMetadata,
   canUseWorkspace,
+  CLEANUP_SESSION_STATUSES,
   EXPIRABLE_SESSION_STATUSES,
-  isActiveSessionStatus,
   selectExpiredSessions,
   type SessionLifecycleStatus,
 } from "./sessionLifecycle";
@@ -33,6 +33,8 @@ const MAX_ACTIVE_SESSIONS = (() => {
   const parsed = Number.parseInt(process.env.MAX_ACTIVE_SESSIONS ?? "", 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 5;
 })();
+// Same name as LEASE_NAME in runner/dispatcher/dispatcher.mjs.
+const DISPATCHER_LEASE = "dispatcher";
 const COMPLETED_INSPECTABLE_SECONDS = 30 * 60;
 const now = () => Date.now();
 
@@ -138,22 +140,31 @@ export const listForDispatcher = query({
   handler: async (ctx, args) => {
     requireRunnerSecret(args.runnerSecret);
     const timestamp = now();
-    // Per-status lists are complete (`collect`), not sampled: an active
-    // session missing from `active` would make the orphan reaper delete a
-    // live pod. Active sessions are bounded by MAX_ACTIVE_SESSIONS; the
-    // terminal statuses are filtered to the un-cleaned ones below.
+    // Active lists are complete (`collect`), not sampled: an active session
+    // missing from `active` would make the orphan reaper delete a live pod.
+    // They are bounded by MAX_ACTIVE_SESSIONS. Ended sessions accumulate
+    // forever, so only the un-cleaned ones are read (by_status_cleaned).
     const byStatus = async (status: SessionLifecycleStatus) =>
       await ctx.db
         .query("sessions")
         .withIndex("by_status", (q) => q.eq("status", status))
         .order("asc")
         .collect();
-    const [requested, starting, ...cleanupLists] = await Promise.all(
-      (["requested", "starting", "stopping", "stopped", "expired", "errored"] as const).map(byStatus)
-    );
     const active = (
       await Promise.all([...ACTIVE_SESSION_STATUSES].map((status) => byStatus(status)))
     ).flat();
+    // Past-TTL sessions are in `expired`; launching a pod for one is waste.
+    const startable = (["requested", "starting"] as const).flatMap((status) =>
+      active.filter((session) => session.status === status && session.expiresAt >= timestamp)
+    );
+    const cleanupLists = await Promise.all(
+      [...CLEANUP_SESSION_STATUSES].map((status) =>
+        ctx.db
+          .query("sessions")
+          .withIndex("by_status_cleaned", (q) => q.eq("status", status).eq("cleanedAt", undefined))
+          .take(100)
+      )
+    );
     // Derived from the complete `active` list rather than a by_expires_at
     // window: ended sessions keep their (past) expiresAt forever, so a
     // `take(100)` over that index fills up with terminal rows once ~100
@@ -161,7 +172,6 @@ export const listForDispatcher = query({
     const expired = selectExpiredSessions(active, timestamp).slice(0, 100);
     const cleanup = cleanupLists
       .flat()
-      .filter((session) => !session.cleanedAt && canMarkCleaned(session.status))
       .sort((a, b) => a.updatedAt - b.updatedAt)
       .slice(0, 100);
     const withLab = async (session: Doc<"sessions">) => ({
@@ -169,7 +179,7 @@ export const listForDispatcher = query({
       lab: await ctx.db.get(session.labId),
     });
     return {
-      startable: await Promise.all([...requested, ...starting].map(withLab)),
+      startable: await Promise.all(startable.map(withLab)),
       expired,
       cleanup,
       active: active.map((session) => ({
@@ -218,8 +228,10 @@ export const request = mutation({
     const timestamp = now();
     const runner = "kubernetes" as const;
     void args.runner;
-    const learnerLabel = args.learnerLabel.trim();
     const identity = await ctx.auth.getUserIdentity();
+    // Operators read this label in the admin list, so a signed-in learner is
+    // named by the identity, not by what the browser sends.
+    const learnerLabel = identity ? displayNameFor(identity) : args.learnerLabel.trim();
     const authenticatedOwnerKey = await learnerOwnerKey(ctx);
     const ownerSubject = identity?.subject;
     if (!learnerLabel) {
@@ -264,41 +276,31 @@ export const request = mutation({
 
     const sessionOwnerKey =
       authenticatedOwnerKey ?? `local:${learnerLabel.toLocaleLowerCase()}`;
-    const sessionsForOwner = await ctx.db
-      .query("sessions")
-      .withIndex("by_session_owner", (q) => q.eq("sessionOwnerKey", sessionOwnerKey))
-      .collect();
-    const legacyLocalSessions = ownerSubject
-      ? []
-      : (
-          await Promise.all(
-            [...ACTIVE_SESSION_STATUSES].map((status) =>
-              ctx.db
-                .query("sessions")
-                .withIndex("by_status", (q) => q.eq("status", status))
-                .collect()
-            )
-          )
+    // Every active session, complete (the statuses are bounded by the limit
+    // below), so neither check can miss one behind a long history.
+    const activeSessions = (
+      await Promise.all(
+        [...ACTIVE_SESSION_STATUSES].map((status) =>
+          ctx.db
+            .query("sessions")
+            .withIndex("by_status", (q) => q.eq("status", status))
+            .collect()
         )
-          .flat()
-          .filter(
-            (session) =>
-              !session.sessionOwnerKey &&
-              session.learnerLabel.trim().toLocaleLowerCase() ===
-                learnerLabel.toLocaleLowerCase()
-          );
-    const activeSession = [...sessionsForOwner, ...legacyLocalSessions].find(
-      (session) => isActiveSessionStatus(session.status)
-    );
-    if (activeSession) {
+      )
+    ).flat();
+    const ownsSession = (session: Doc<"sessions">) =>
+      session.sessionOwnerKey === sessionOwnerKey ||
+      // Legacy local rows carry no owner key; match them by label.
+      (!ownerSubject &&
+        !session.sessionOwnerKey &&
+        session.learnerLabel.trim().toLocaleLowerCase() === learnerLabel.toLocaleLowerCase());
+    if (activeSessions.some(ownsSession)) {
       throw new Error(
         "A session is already active for this learner. Stop or expire it before starting another."
       );
     }
 
-    const recentSessions = await ctx.db.query("sessions").order("desc").take(200);
-    const activeCount = recentSessions.filter((session) => isActiveSessionStatus(session.status)).length;
-    if (activeCount >= MAX_ACTIVE_SESSIONS) {
+    if (activeSessions.length >= MAX_ACTIVE_SESSIONS) {
       throw new Error(`Session limit reached (${MAX_ACTIVE_SESSIONS} active sessions)`);
     }
 
@@ -398,13 +400,27 @@ const AGENT_TOKEN_GRACE_MS = 60 * 60 * 1000;
  * previous token.
  */
 export const issueAgentToken = mutation({
-  args: { runnerSecret: v.string(), sessionId: v.id("sessions") },
+  args: { runnerSecret: v.string(), sessionId: v.id("sessions"), leaseHolder: v.optional(v.string()) },
   handler: async (ctx, args) => {
     requireRunnerSecret(args.runnerSecret);
     const session = await ctx.db.get(args.sessionId);
     if (!session) throw new Error("Session not found");
-    if (!canUpdateRunnerMetadata(session.status)) {
+    // Tokens belong to a launch, so only a starting session gets one, and
+    // only from the current leader: a dispatcher that stalled past its lease
+    // would otherwise invalidate the token of the pod its successor created.
+    if (session.status !== "starting") {
       throw new Error(`Cannot issue an agent token for a ${session.status} session`);
+    }
+    // (Optional because Convex deploys before the dispatcher that sends it.)
+    if (args.leaseHolder !== undefined) {
+      const lease = await ctx.db
+        .query("leases")
+        .withIndex("by_name", (q) => q.eq("name", DISPATCHER_LEASE))
+        .unique();
+      // An expired lease that still names the caller was taken by nobody else.
+      if (lease?.holder !== args.leaseHolder) {
+        throw new Error("Cannot issue an agent token without the dispatcher lease");
+      }
     }
     const token = `${crypto.randomUUID()}${crypto.randomUUID()}`.replace(/-/g, "");
     const timestamp = now();
@@ -505,6 +521,7 @@ export const markStarting = mutation({
     if (!canBeginStartup(session.status)) return false;
     await ctx.db.patch(args.sessionId, {
       status: "starting",
+      startingAt: timestamp,
       updatedAt: timestamp,
     });
     await patchProgressRecord(ctx, args.sessionId, {
@@ -695,7 +712,9 @@ export const markExpired = mutation({
  * crons.ts): sessions past their TTL that the dispatcher has not expired
  * within `graceMs`, and sessions stuck in requested/starting for longer than
  * `startupTimeoutMs` while no dispatcher has reported a heartbeat for
- * `staleHeartbeatMs`. Pods are the kubelet's and the in-cluster reaper's
+ * `staleHeartbeatMs`. Also under a stale dispatcher, sessions left in
+ * `stopping` become `stopped`, which frees the learner's slot; `cleanedAt`
+ * stays unset, so a returning dispatcher still removes the pod. Pods are the kubelet's and the in-cluster reaper's
  * business (activeDeadlineSeconds, runner/dispatcher/reaper.mjs); this only
  * keeps Convex honest so learners see an ended session instead of a stale one.
  */
@@ -737,6 +756,7 @@ export const sweep = internalMutation({
     const lastSeenAt = Math.max(0, ...heartbeats.map((heartbeat) => heartbeat.lastSeenAt));
     const dispatcherStale = timestamp - lastSeenAt > staleHeartbeatMs;
     let stuck = 0;
+    let stopped = 0;
     if (dispatcherStale) {
       for (const status of ["requested", "starting"] as const) {
         const sessions = await ctx.db
@@ -745,7 +765,7 @@ export const sweep = internalMutation({
           .order("asc")
           .take(100);
         for (const session of sessions) {
-          if (timestamp - session.updatedAt < startupTimeoutMs) continue;
+          if (timestamp - (session.startingAt ?? session.updatedAt) < startupTimeoutMs) continue;
           const message =
             lastSeenAt > 0
               ? `Session did not start: no dispatcher heartbeat for ${Math.round((timestamp - lastSeenAt) / 60000)} min`
@@ -757,8 +777,24 @@ export const sweep = internalMutation({
           stuck += 1;
         }
       }
+      const stopping = await ctx.db
+        .query("sessions")
+        .withIndex("by_status", (q) => q.eq("status", "stopping"))
+        .take(100);
+      for (const session of stopping) {
+        if (timestamp - (session.cleanupRequestedAt ?? session.updatedAt) < staleHeartbeatMs) continue;
+        const message = "Stopped; the environment will be removed once the dispatcher is back.";
+        await ctx.db.patch(session._id, {
+          status: "stopped",
+          stoppedAt: session.stoppedAt ?? timestamp,
+          cleanupSummary: message,
+          updatedAt: timestamp,
+        });
+        await patchProgressRecord(ctx, session._id, { status: "stopped", summary: message, updatedAt: timestamp });
+        stopped += 1;
+      }
     }
-    return { expired, stuck, dispatcherStale };
+    return { expired, stuck, stopped, dispatcherStale };
   },
 });
 

@@ -1,5 +1,10 @@
 # Product Readiness
 
+> **Partly historical.** The product decisions below predate the Phase 4
+> redesign. The `VITE_SESSION_ACCESS_MODE` and `VITE_COST_CONTROLS_MODE`
+> startup gates no longer exist: Convex enforces ownership and limits
+> (`convex/access.ts`, `convex/sessions.ts`).
+
 This document captures product-surface decisions that must be settled before moving the local MVP toward a hosted learning product.
 
 ## First Product Surface
