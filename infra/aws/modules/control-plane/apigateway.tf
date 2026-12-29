@@ -75,6 +75,10 @@ locals {
       authorizer_id      = null
     }
   }
+  jwt_authorization_scopes = var.enable_admin_auth_flow ? [
+    "openid",
+    "aws.cognito.signin.user.admin",
+  ] : ["openid"]
 }
 
 resource "aws_apigatewayv2_route" "routes" {
@@ -86,7 +90,7 @@ resource "aws_apigatewayv2_route" "routes" {
   authorization_type = each.value.authorization_type
   authorizer_id      = each.value.authorizer_id
   # Only access tokens carry scopes; without one an ID token would pass as well.
-  authorization_scopes = each.value.authorization_type == "JWT" ? ["openid"] : null
+  authorization_scopes = each.value.authorization_type == "JWT" ? local.jwt_authorization_scopes : null
 }
 
 resource "aws_apigatewayv2_stage" "default" {

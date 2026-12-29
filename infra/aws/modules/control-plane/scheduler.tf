@@ -19,8 +19,9 @@ data "aws_iam_policy_document" "scheduler_assume" {
 }
 
 resource "aws_iam_role" "scheduler" {
-  name               = "${var.name}-sweep-scheduler-role"
-  assume_role_policy = data.aws_iam_policy_document.scheduler_assume.json
+  name                 = "${var.name}-sweep-scheduler-role"
+  assume_role_policy   = data.aws_iam_policy_document.scheduler_assume.json
+  permissions_boundary = var.role_permissions_boundary_arn
 }
 
 data "aws_iam_policy_document" "scheduler" {

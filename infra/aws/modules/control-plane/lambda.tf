@@ -68,8 +68,9 @@ data "aws_iam_policy_document" "lambda_assume" {
 resource "aws_iam_role" "lambda" {
   for_each = local.lambda_definitions
 
-  name               = "${each.value.name}-role"
-  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+  name                 = "${each.value.name}-role"
+  assume_role_policy   = data.aws_iam_policy_document.lambda_assume.json
+  permissions_boundary = var.role_permissions_boundary_arn
 }
 
 resource "aws_iam_role_policy_attachment" "lambda_basic" {

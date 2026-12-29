@@ -1,0 +1,142 @@
+# Branch-linked AWS Serverless Control-Plane Sandbox:
+#   Run manually from GitHub Actions (or `gh workflow run sandbox.yml --ref <branch>`)
+#   to deploy, test, inspect, or destroy a disposable AWS control-plane sandbox
+#   whose name and Terraform state key are deterministically linked to the branch.
+#
+# One-time setup (docs/sandbox-environment.md):
+#   1. Apply `infra/aws/bootstrap/sandbox-ci` (creates `learning-lab-sandbox-ci`
+#      OIDC role and `learning-lab-sandbox-ci-role-boundary` permissions boundary).
+#   2. Create a GitHub Actions environment named `sandbox` and configure
+#      **Required reviewers** so only trusted maintainers can run this workflow
+#      in a shared AWS account.
+#   3. Set repository (or `sandbox` environment) variables:
+#        AWS_SANDBOX_ROLE_ARN          (terraform output sandbox_ci_role_arn)
+#        AWS_SANDBOX_ROLE_BOUNDARY_ARN (terraform output sandbox_role_permissions_boundary_arn)
+#      Optional overrides (default to config/aws-terraform-backends.json):
+#        AWS_ACCOUNT_ID, AWS_REGION, SANDBOX_TFSTATE_BUCKET, SANDBOX_TFSTATE_KMS_KEY_ARN
+#      Optional secret:
+#        SANDBOX_RUNNER_SHARED_SECRET (if unset, deploy generates & stores one in Secrets Manager)
+name: sandbox
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "Lifecycle action to run for this branch's AWS sandbox"
+        type: choice
+        default: deploy-and-test
+        options:
+          - deploy-and-test
+          - deploy
+          - test
+          - status
+          - destroy
+      sandbox_name:
+        description: "Optional sandbox name override (defaults to a name derived from the branch)"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  resolve:
+    name: resolve sandbox identity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      sandbox_name: ${{ steps.identity.outputs.sandbox_name }}
+      slug: ${{ steps.identity.outputs.slug }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - id: identity
+        name: Derive canonical sandbox name
+        env:
+          SANDBOX_BRANCH: ${{ github.ref_name }}
+          SANDBOX_NAME_OVERRIDE: ${{ inputs.sandbox_name }}
+        run: |
+          JSON="$(node scripts/sandbox-name.mjs --json)"
+          echo "$JSON"
+          SANDBOX_NAME="$(node -e 'console.log(JSON.parse(process.argv[1]).sandboxName)' "$JSON")"
+          SLUG="$(node -e 'console.log(JSON.parse(process.argv[1]).slug)' "$JSON")"
+          echo "sandbox_name=$SANDBOX_NAME" >> "$GITHUB_OUTPUT"
+          echo "slug=$SLUG" >> "$GITHUB_OUTPUT"
+
+  sandbox:
+    name: sandbox (${{ inputs.action }} · ${{ needs.resolve.outputs.sandbox_name }})
+    needs: resolve
+    runs-on: ubuntu-24.04
+    # Serialize operations on the same canonical sandbox so apply, test, and destroy never race.
+    concurrency:
+      group: sandbox-${{ needs.resolve.outputs.sandbox_name }}
+      cancel-in-progress: false
+    timeout-minutes: 30
+    environment: sandbox
+    env:
+      SANDBOX_ACTION: ${{ inputs.action }}
+      SANDBOX_BRANCH: ${{ github.ref_name }}
+      SANDBOX_NAME_OVERRIDE: ${{ inputs.sandbox_name }}
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-2' }}
+      AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
+      SANDBOX_TFSTATE_BUCKET: ${{ vars.SANDBOX_TFSTATE_BUCKET }}
+      SANDBOX_TFSTATE_KMS_KEY_ARN: ${{ vars.SANDBOX_TFSTATE_KMS_KEY_ARN }}
+      SANDBOX_ROLE_PERMISSIONS_BOUNDARY_ARN: ${{ vars.AWS_SANDBOX_ROLE_BOUNDARY_ARN }}
+      RUNNER_SHARED_SECRET: ${{ secrets.SANDBOX_RUNNER_SHARED_SECRET }}
+    steps:
+      - name: Verify sandbox AWS configuration
+        env:
+          ROLE_ARN: ${{ vars.AWS_SANDBOX_ROLE_ARN }}
+          BOUNDARY_ARN: ${{ vars.AWS_SANDBOX_ROLE_BOUNDARY_ARN }}
+          ACTION: ${{ inputs.action }}
+        run: |
+          if [ -z "$ROLE_ARN" ]; then
+            echo "::error::AWS_SANDBOX_ROLE_ARN is not set. Apply infra/aws/bootstrap/sandbox-ci and set AWS_SANDBOX_ROLE_ARN (see docs/sandbox-environment.md)."
+            exit 1
+          fi
+          if [ "$ACTION" = "deploy" ] || [ "$ACTION" = "deploy-and-test" ]; then
+            if [ -z "$BOUNDARY_ARN" ]; then
+              echo "::error::AWS_SANDBOX_ROLE_BOUNDARY_ARN is not set. Set it from 'terraform -chdir=infra/aws/bootstrap/sandbox-ci output -raw sandbox_role_permissions_boundary_arn' (see docs/sandbox-environment.md)."
+              exit 1
+            fi
+          fi
+
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+
+      - name: Resolve branch sandbox identity
+        run: node scripts/sandbox-name.mjs --json
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_SANDBOX_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-2' }}
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "1.14.7"
+          terraform_wrapper: false
+
+      - name: Deploy branch sandbox (Terraform + Lambdas + catalog seed)
+        if: inputs.action == 'deploy' || inputs.action == 'deploy-and-test'
+        run: npm run sandbox:deploy
+
+      - name: Run AWS sandbox integration tests
+        if: inputs.action == 'test' || inputs.action == 'deploy-and-test'
+        run: npm run sandbox:test
+
+      - name: Inspect sandbox status
+        if: inputs.action == 'status'
+        run: npm run sandbox:status
+
+      - name: Destroy branch sandbox
+        if: inputs.action == 'destroy'
+        run: npm run sandbox:destroy

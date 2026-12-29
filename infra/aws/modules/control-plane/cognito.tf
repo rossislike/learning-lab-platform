@@ -79,8 +79,12 @@ resource "aws_cognito_user_pool_client" "spa" {
   id_token_validity      = 15
   refresh_token_validity = 7
 
-  # Learners sign in through Managed Login only (authorization code + PKCE).
-  explicit_auth_flows = ["ALLOW_REFRESH_TOKEN_AUTH"]
+  # Learners sign in through Managed Login (authorization code + PKCE).
+  # Sandboxes opt into ALLOW_ADMIN_USER_PASSWORD_AUTH (IAM-gated) for CI integration tests.
+  explicit_auth_flows = var.enable_admin_auth_flow ? [
+    "ALLOW_REFRESH_TOKEN_AUTH",
+    "ALLOW_ADMIN_USER_PASSWORD_AUTH",
+  ] : ["ALLOW_REFRESH_TOKEN_AUTH"]
 }
 
 # Managed Login (version 2) serves no sign-in page for a client without a style.

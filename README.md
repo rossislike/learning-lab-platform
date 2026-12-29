@@ -137,6 +137,9 @@ npm run lint && npm run build
 npm run infra:test            # Terraform tests of modules/control-plane (mock providers)
 npm run infra:dev:plan        # Terraform for dev (docs/dev-environment.md)
 npm run deploy:dev            # images → control-plane → chart → dns → scenarios → frontend
+npm run sandbox:deploy        # branch-linked AWS serverless control-plane sandbox (docs/sandbox-environment.md)
+npm run sandbox:test          # run AWS integration tests against the branch sandbox
+npm run sandbox:destroy       # tear down the branch sandbox
 ```
 
 Scenario authoring: [`docs/scenario-authoring.md`](docs/scenario-authoring.md).
@@ -152,6 +155,9 @@ The deploy runs only while the repository-level variable
 (as it is while dev is torn down).
 Details and the one-time repository variables/secrets:
 [`docs/dev-environment.md`](docs/dev-environment.md#ci-main-deploys-to-dev).
+For per-branch AWS serverless control-plane sandboxes and cloud integration
+tests (`.github/workflows/sandbox.yml`), see
+[`docs/sandbox-environment.md`](docs/sandbox-environment.md).
 
 ## Troubleshooting
 

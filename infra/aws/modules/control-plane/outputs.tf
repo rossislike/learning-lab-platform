@@ -67,3 +67,13 @@ output "lambda_function_arns" {
   description = "List of ARNs for all control-plane Lambda functions."
   value       = [for fn in aws_lambda_function.control_plane : fn.arn]
 }
+
+output "stream_dlq_url" {
+  description = "SQS URL of the DynamoDB stream publisher DLQ."
+  value       = aws_sqs_queue.stream_dlq.url
+}
+
+output "sweep_dlq_url" {
+  description = "SQS URL of the session sweep DLQ."
+  value       = aws_sqs_queue.sweep_dlq.url
+}

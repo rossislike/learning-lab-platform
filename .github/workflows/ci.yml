@@ -72,7 +72,7 @@ jobs:
       - run: terraform fmt -check -recursive infra/aws
       - name: terraform validate (every root, offline)
         run: |
-          for root in infra/aws/bootstrap/terraform-backend infra/aws/account-security infra/aws/environments/dev; do
+          for root in infra/aws/bootstrap/terraform-backend infra/aws/bootstrap/sandbox-ci infra/aws/account-security infra/aws/environments/dev infra/aws/environments/sandbox; do
             terraform -chdir="$root" init -backend=false -input=false >/dev/null
             terraform -chdir="$root" validate
           done

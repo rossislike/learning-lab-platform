@@ -185,6 +185,14 @@ run "creates_serverless_control_plane_with_expected_settings" {
     condition     = aws_scheduler_schedule.session_sweep.schedule_expression == "rate(5 minutes)"
     error_message = "Sweep scheduler must run every 5 minutes."
   }
+
+  assert {
+    condition = (
+      alltrue([for role in aws_iam_role.lambda : role.permissions_boundary == null]) &&
+      aws_iam_role.scheduler.permissions_boundary == null
+    )
+    error_message = "IAM execution roles must not have a permissions boundary attached unless role_permissions_boundary_arn is set."
+  }
 }
 
 run "rejects_wildcard_runner_principals" {
@@ -225,6 +233,53 @@ run "rejects_non_dev_environment" {
 
   expect_failures = [
     var.environment,
+  ]
+}
+
+run "enables_admin_auth_flow_when_opted_in_for_sandbox_tests" {
+  command = apply
+
+  variables {
+    name                          = "llp-sbx-test-123456"
+    aws_region                    = "us-east-2"
+    app_url                       = "https://llp-sbx-test-123456.sandbox.local"
+    enable_admin_auth_flow        = true
+    role_permissions_boundary_arn = "arn:aws:iam::442359104502:policy/learning-lab-sandbox-ci-role-boundary"
+  }
+
+  assert {
+    condition     = toset(aws_cognito_user_pool_client.spa.explicit_auth_flows) == toset(["ALLOW_REFRESH_TOKEN_AUTH", "ALLOW_ADMIN_USER_PASSWORD_AUTH"])
+    error_message = "Opting into enable_admin_auth_flow must enable ALLOW_ADMIN_USER_PASSWORD_AUTH alongside refresh tokens."
+  }
+
+  assert {
+    condition = alltrue([
+      for key, route in aws_apigatewayv2_route.routes :
+      route.authorization_type == "JWT" ? toset(route.authorization_scopes) == toset(["openid", "aws.cognito.signin.user.admin"]) : route.authorization_scopes == null
+    ])
+    error_message = "JWT routes must accept both openid and aws.cognito.signin.user.admin scopes when enable_admin_auth_flow is true."
+  }
+
+  assert {
+    condition = (
+      alltrue([for role in aws_iam_role.lambda : role.permissions_boundary == var.role_permissions_boundary_arn]) &&
+      aws_iam_role.scheduler.permissions_boundary == var.role_permissions_boundary_arn
+    )
+    error_message = "role_permissions_boundary_arn must be attached to every Lambda role and the Scheduler role."
+  }
+}
+
+run "rejects_invalid_role_permissions_boundary_arn" {
+  command = plan
+
+  variables {
+    name                          = "llp-sbx-test-123456"
+    app_url                       = "https://llp-sbx-test-123456.sandbox.local"
+    role_permissions_boundary_arn = "arn:aws:iam::442359104502:policy/*"
+  }
+
+  expect_failures = [
+    var.role_permissions_boundary_arn,
   ]
 }
 

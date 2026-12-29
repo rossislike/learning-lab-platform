@@ -114,3 +114,20 @@ variable "appsync_channel_handler_path" {
   type        = string
   default     = ""
 }
+
+variable "enable_admin_auth_flow" {
+  description = "Enable IAM-gated ALLOW_ADMIN_USER_PASSWORD_AUTH on the SPA client and allow the aws.cognito.signin.user.admin scope alongside openid on JWT routes so sandbox integration tests can obtain real Cognito tokens via AdminInitiateAuth. Keep false in dev."
+  type        = bool
+  default     = false
+}
+
+variable "role_permissions_boundary_arn" {
+  description = "Optional IAM permissions boundary ARN attached to control-plane Lambda and Scheduler execution roles (used by CI sandboxes to prevent IAM privilege escalation)."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.role_permissions_boundary_arn == null || can(regex("^arn:[a-z-]+:iam::[0-9]{12}:policy/[A-Za-z0-9+=,.@_/-]+$", var.role_permissions_boundary_arn))
+    error_message = "role_permissions_boundary_arn must be null or a valid IAM policy ARN without wildcards."
+  }
+}
