@@ -1,11 +1,10 @@
 import { useMemo } from "react";
 import { Link, useSearchParams } from "react-router";
-import { useQuery } from "convex/react";
-import { api } from "../../convex/_generated/api";
+import { api, useControlPlaneQuery } from "../lib/controlPlaneApi";
 
 export function AreasPage() {
-  const areas = useQuery(api.areas.list);
-  const labs = useQuery(api.labs.list);
+  const areas = useControlPlaneQuery(api.areas.list, {});
+  const labs = useControlPlaneQuery(api.labs.list, {});
   // The search lives in ?q= so it survives reloads and the Playgrounds tile can link to it.
   const [params, setParams] = useSearchParams();
   const search = params.get("q") ?? "";

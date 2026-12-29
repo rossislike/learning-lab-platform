@@ -2,8 +2,8 @@
 
 `runner/` holds the three platform programs of the Kubernetes design
 (ADR 0005): the session agent (`session-agent/`, inside every session pod),
-the dispatcher (`dispatcher/`, Convex sessions → pods) and the gateway
-(`gateway/`, the only ingress to pods), plus `shared/` (Convex HTTP client,
+the dispatcher (`dispatcher/`, control-plane sessions → pods) and the gateway
+(`gateway/`, the only ingress to pods), plus `shared/` (control-plane HTTP client,
 reverse proxy, pod-IP rules). Phase 2 and Phase 3 are code complete; the
 image build, the Docker integration run and the kind cluster run are
 pending. The legacy local Docker runner is gone.
@@ -12,16 +12,16 @@ pending. The legacy local Docker runner is gone.
 
 One agent runs inside every session pod (image: `images/session-workspace`).
 It owns the learner's terminals, runs the scenario's scripts, proxies
-OpenVSCode, and reports step results to Convex with a session-bound token.
+OpenVSCode, and reports step results to the control plane with a session-bound token.
 
 | Endpoint | Purpose |
 |---|---|
 | `GET /healthz` | Liveness. |
 | `GET /ready` | Readiness + summary: `phase` (`starting` → 503, `ready` → 200, `failed` → 500), `failure` (`{component, output}` or `null`), `setup`, `editor`, `preview`, `terminals`. Ready means the agent is listening, the workspace is prepared and, when the scenario has an editor tab, OpenVSCode answers. **Setup is not gated**: it runs in the background and its status is in `setup`; the preview starts once setup has passed and its status is in `preview`. `failed` means setup exited non-zero or the editor/preview process gave up. `GET /ready?for=terminal` returns the same body with 200 as soon as a terminal can be opened, whatever setup and the editor do. |
-| `GET /state` | Everything `/ready` has plus per-step records and setup output. **Debugging only** — the frontend reads step state from Convex (`steps.listForSession`), not from the pod. |
+| `GET /state` | Everything `/ready` has plus per-step records and setup output. **Debugging only** — the frontend reads step state from the control plane (`steps.listForSession`), not from the pod. |
 | `GET /steps/setup` | Status and output of `setup.sh`, which starts automatically once the workspace is prepared. |
 | `POST /steps/:i/open` | Runs step *i*'s setup script and returns `{ ran, ok, output }`. Runs once on success; a failed run can be retried. 409 while the same step's setup is already running. |
-| `POST /steps/:i/verify` | Runs step *i*'s verify script; returns `{ passed, output, durationMs, timedOut, reported }` after the result has been recorded via `steps.recordStepResult` (`reported` is `false` when Convex could not be reached or rejected the token). 409 while the same step is already being verified. Steps without `verify` return `{ passed: true, noVerify: true }` and are **not** recorded: the frontend advances them on NEXT via `steps.setCurrentStep`. |
+| `POST /steps/:i/verify` | Runs step *i*'s verify script; returns `{ passed, output, durationMs, timedOut, reported }` after the result has been recorded via `steps.recordStepResult` (`reported` is `false` when the control plane could not be reached or rejected the token). 409 while the same step is already being verified. Steps without `verify` return `{ passed: true, noVerify: true }` and are **not** recorded: the frontend advances them on NEXT via `steps.setCurrentStep`. |
 | `WS /pty?id=<n>&cols=&rows=` | Terminal *n* (`bash -l` in `workspace.cwd`). Text frames are keystrokes; `"\0" + JSON` is the control channel (`{type:"resize",cols,rows}`). Reconnecting to the same id replays the last 64 KB **as a binary frame**. |
 | `/editor`, `/editor/*` (HTTP + WS) | OpenVSCode, started with `--server-base-path /editor` when the scenario has an `editor` tab. The workbench is at exactly `/editor` (the agent also accepts `/editor/`); open `editor.path` from `/ready`, which carries `?folder=<cwd>`. |
 | `GET /`, `GET /terminal.html` | A minimal xterm.js development page. Served only when the agent starts **without** `SESSION_TOKEN` (standalone, `docker run`); 404 under the dispatcher. |
@@ -32,14 +32,14 @@ never shares the agent's origin.
 
 | File | Purpose |
 |---|---|
-| `agent.mjs` | Entry point; env: `LAB_SCENARIO_DIR`, `AGENT_PORT`, `EDITOR_PORT`, `OPENVSCODE_SERVER_BIN`, `SCRIPT_TIMEOUT_MS`, `AGENT_ALLOWED_WORKSPACE_ROOTS`, `AGENT_LEARNER_ENV_PASSTHROUGH`, optional `CONVEX_URL` / `SESSION_ID` / `SESSION_TOKEN`. |
+| `agent.mjs` | Entry point; env: `LAB_SCENARIO_DIR`, `AGENT_PORT`, `EDITOR_PORT`, `OPENVSCODE_SERVER_BIN`, `SCRIPT_TIMEOUT_MS`, `AGENT_ALLOWED_WORKSPACE_ROOTS`, `AGENT_LEARNER_ENV_PASSTHROUGH`, optional `CONTROL_PLANE_URL` (or its old name `CONVEX_URL`) / `SESSION_ID` / `SESSION_TOKEN`. |
 | `server.mjs` | HTTP + upgrade routing, step state, readiness phases, terminal output backpressure. |
 | `websocket.mjs` | Dependency-free RFC 6455 server side with frame/message limits and heartbeat. |
 | `pty.mjs` | Terminals: `node-pty` when installed (the image), pipe-backed bash otherwise (tests, dev machines). |
 | `scenario.mjs` | Manifest loading (with the `workspace.cwd` root check), workspace preparation, the learner environment allowlist, script execution with the `LAB_*` contract and a process-group timeout. |
 | `processes.mjs` | Supervised children (OpenVSCode, Vite) with bounded restarts. |
 | `proxy.mjs` | Loopback reverse proxy for HTTP and WebSocket upgrades (hop-by-hop headers stripped, 10 s upstream connect timeout). |
-| `reporter.mjs` | Convex HTTP API client for `steps:recordStepResult` using the session token; 8 s per attempt, ~15 s total, no retry on Convex application errors. |
+| `reporter.mjs` | Control-plane HTTP API client for `steps:recordStepResult` using the session token; 8 s per attempt, ~15 s total; network errors, 429 and 5xx are retried with backoff under one idempotency key, application errors are not. |
 
 Authentication is not the agent's job: the gateway (ADR 0004) authenticates
 learners, and the agent port is only reachable from the gateway.
@@ -83,7 +83,7 @@ What Phase 3 code may rely on:
   the client cannot drain is queued up to 1 MiB, after which the oldest
   chunks are dropped and `[output dropped]` is written once.
 - **Steps:** `POST /steps/:i/verify` returns 409 while that step's verify is
-  in flight; `reported` says whether Convex has the result. Steps without
+  in flight; `reported` says whether the control plane has the result. Steps without
   `verify` are never recorded by the agent.
 
 ### Agent token exposure
@@ -115,9 +115,9 @@ create `/workspace` writable by you); `openvscode-server` on `PATH` or
 
 ## Dispatcher (`dispatcher/`)
 
-Turns Convex sessions into pods (ADR 0005). Dependency-free: it talks to the
+Turns control-plane sessions into pods (ADR 0005). Dependency-free: it talks to the
 Kubernetes REST API directly (`k8s.mjs`, in-cluster service account or
-`kubectl config view --raw` on a developer machine) and to Convex over its
+`kubectl config view --raw` on a developer machine) and to the control plane over its
 HTTP API (`shared/convex-http.mjs`).
 
 Each tick, idempotent and safe to repeat after a crash:
@@ -130,20 +130,20 @@ Each tick, idempotent and safe to repeat after a crash:
    **before** the pod exists so a crash never leaves an unroutable pod) →
    create the pod (`pod-spec.mjs`). `starting` → wait for the kubelet Ready
    condition (the agent's `/ready?for=terminal`) → record `podIp`
-   (re-sending the routing metadata from the pod labels if Convex lost it) →
+   (re-sending the routing metadata from the pod labels if the control plane lost it) →
    `sessions:markRunning` with the `ws-`/`pv-` URLs. A pod that fails, or
    does not become ready within `DISPATCHER_STARTUP_TIMEOUT_MS`, is deleted
    and the session errored. A pod whose `SESSION_TOKEN` is no longer the
    session's (dispatchers overlapped; compared by hash with `agentTokenHash`)
    is replaced; one with the current token is left alone, whoever created it.
 4. `expired` → `sessions:markExpired`; `cleanup` → delete pod →
-   `sessions:markCleaned`; session pods Convex no longer knows as active are
+   `sessions:markCleaned`; session pods the control plane no longer knows as active are
    deleted after a 60 s grace; a `running`/`checking`/`passed`/`failed`
    session whose pod is gone or finished (TTL deadline, eviction, OOM) is
    errored.
 
-Every Convex function these programs call must take `runnerSecret`;
-`shared/convex-contract.test.mjs` checks that statically against `convex/`.
+Every control-plane function these programs call must take `runnerSecret`;
+`shared/convex-contract.test.mjs` checks that statically against `control-plane/adapters/http/router.ts`.
 
 Pod shape: `restartPolicy: Never`, no service-account token, non-root
 `learner` (uid 1001) unless the manifest says `workspace.user: root`,
@@ -191,7 +191,7 @@ never proxied:
 |---|---|
 | `GET /__llp/health` | Liveness (any host); request/denial stats only under the app host. |
 | `POST /__llp/bootstrap` `{code}` | Consumes a one-time code from `workspaceAccess:issueBootstrap` (exact `Origin` = `GATEWAY_APP_ORIGIN`, checked before anything is counted; JSON only, ≤ 4 KB; 20 failures/min per route and 200/min overall) and sets the host-only cookie `<grantId>.<verifier>` (`__Host-llp`, or `llp` when `GATEWAY_SECURE_COOKIES=false`). A rejected code is recorded as a session event by reason; the response is always a bare 401. |
-| `POST /__llp/logout` | Revokes the cookie's grant (exact `Origin` = app origin) and destroys that grant's open connections. 204 once revoked (or there was nothing to revoke); 503, with the cookie kept for a retry, when Convex did not confirm it. |
+| `POST /__llp/logout` | Revokes the cookie's grant (exact `Origin` = app origin) and destroys that grant's open connections. 204 once revoked (or there was nothing to revoke); 503, with the cookie kept for a retry, when the control plane did not confirm it. |
 | `GET /__llp/dev[?code=]` | Dev terminal page on workspace hosts when `GATEWAY_DEV_PAGE=true` (refused at startup unless `GATEWAY_SECURE_COOKIES=false`); `?code=` consumes a code first and only for a direct navigation (`Sec-Fetch-Site` absent, `none` or `same-site`). |
 
 Everything else: cookie → `workspaceAccess:checkGrant` (cached ≤ 5 s and
@@ -208,7 +208,7 @@ host); a request with no `Origin` passes only when it has no
 credential). Proxied connections are tracked per grant: logout destroys
 them, and a 5 s sweep re-validates every grant with live connections and
 destroys those no longer valid (stop/expire/error revoke all grants in
-Convex). Whether or not Convex answers, a connection ends at its grant's
+the control plane). Whether or not the control plane answers, a connection ends at its grant's
 expiry and 60 s after the last successful check. Requests whose `Host` is exactly the app origin's host go to
 `GATEWAY_APP_UPSTREAM` when set (the Vite dev server locally, with the
 original `Host` kept — Vite 7 only accepts hosts listed in

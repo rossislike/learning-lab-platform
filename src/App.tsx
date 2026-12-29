@@ -1,13 +1,13 @@
 import { lazy } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router";
-import { ClerkProvider, useAuth } from "@clerk/react";
-import { ConvexProvider } from "convex/react";
-import { ConvexProviderWithClerk } from "convex/react-clerk";
-import { convex } from "./lib/convexClient";
+import { CognitoAuthProvider } from "./lib/cognitoAuth";
+import { useCognitoAuth } from "./lib/cognitoAuthContext";
+import { ControlPlaneProvider } from "./lib/controlPlaneClient";
 import { env } from "./lib/env";
 import { Layout } from "./components/Layout";
 import { AreasPage } from "./pages/AreasPage";
 import { AreaPage } from "./pages/AreaPage";
+import { AuthCallbackPage } from "./pages/AuthCallbackPage";
 import { SetupPage } from "./pages/SetupPage";
 
 // The catalog loads without the terminal and markdown code, which only a scenario needs.
@@ -20,6 +20,7 @@ function Router() {
       <Routes>
         <Route element={<Layout />}>
           <Route index element={<AreasPage />} />
+          <Route path="auth/callback" element={<AuthCallbackPage />} />
           <Route path="admin" element={<AdminPage />} />
           <Route path=":area" element={<AreaPage />} />
           <Route path=":area/:slug" element={<ScenarioPage />} />
@@ -30,25 +31,44 @@ function Router() {
   );
 }
 
+function AuthenticatedControlPlane({ apiUrl }: { apiUrl: string }) {
+  const { accessToken, idToken, user } = useCognitoAuth();
+  return (
+    <ControlPlaneProvider
+      apiUrl={apiUrl}
+      accessToken={accessToken}
+      idToken={idToken}
+      userId={user?.id ?? null}
+      userGroups={user?.groups}
+      appsyncEventsUrl={env.appsyncEventsUrl}
+      appsyncHttpDomain={env.appsyncHttpDomain}
+    >
+      <Router />
+    </ControlPlaneProvider>
+  );
+}
+
 export function App() {
-  if (!env.convexUrl || !convex) {
-    return <SetupPage problem="VITE_CONVEX_URL is not set. Run `npx convex dev` and copy the printed URL into .env.local." />;
+  if (!env.apiUrl) {
+    return (
+      <SetupPage problem="VITE_API_URL is not set. Run `npm run dev:all` or set VITE_API_URL in .env.local." />
+    );
   }
   if (env.authMode === "configured") {
-    if (!env.clerkPublishableKey) {
-      return <SetupPage problem="VITE_AUTH_MODE=configured requires VITE_CLERK_PUBLISHABLE_KEY." />;
+    if (!env.cognitoDomain || !env.cognitoClientId) {
+      return (
+        <SetupPage problem="VITE_AUTH_MODE=configured requires VITE_COGNITO_DOMAIN and VITE_COGNITO_CLIENT_ID." />
+      );
     }
     return (
-      <ClerkProvider publishableKey={env.clerkPublishableKey}>
-        <ConvexProviderWithClerk client={convex} useAuth={useAuth}>
-          <Router />
-        </ConvexProviderWithClerk>
-      </ClerkProvider>
+      <CognitoAuthProvider>
+        <AuthenticatedControlPlane apiUrl={env.apiUrl} />
+      </CognitoAuthProvider>
     );
   }
   return (
-    <ConvexProvider client={convex}>
+    <ControlPlaneProvider apiUrl={env.apiUrl}>
       <Router />
-    </ConvexProvider>
+    </ControlPlaneProvider>
   );
 }

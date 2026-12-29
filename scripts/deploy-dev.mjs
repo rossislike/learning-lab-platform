@@ -1,40 +1,26 @@
-// Deploy the dev environment (ADR 0007) on top of the Terraform root
+// Deploy the dev environment (ADR 0007, ADR 0008) on top of the Terraform root
 // infra/aws/environments/dev. Everything it needs comes from
-// `terraform output -json` and the ignored `.env.dev` file.
+// `terraform output -json` and RUNNER_SHARED_SECRET (env or `.env.dev`).
 //
-//   npm run deploy:dev                 # all: images → convex → chart → dns → scenarios → frontend
-//   npm run deploy:dev -- images       # build + push both images to ECR (IMAGE_PLATFORMS, default linux/amd64,linux/arm64)
-//   npm run deploy:dev -- convex       # convex deploy to the dev deployment + seed the catalog
-//   npm run deploy:dev -- chart        # network-policy switch + helm upgrade on the EKS cluster with the pushed digests
-//                                      # (build/dev-images.json, else the images tagged IMAGE_TAG / the clean HEAD in ECR)
-//   npm run deploy:dev -- dns          # point *.dev.<domain> at the Ingress load balancer
-//   npm run deploy:dev -- scenarios    # publish + approve scenario bundles
-//   npm run deploy:dev -- frontend     # vite build → S3 sync → CloudFront invalidation
-//   npm run deploy:dev -- status       # pods, ingress, URLs
-//   npm run deploy:dev -- teardown     # helm uninstall → wait for the ALB to go → delete the *.dev CNAME
-//                                      # (then npm run infra:dev:destroy)
-//
-// .env.dev (ignored) holds the browser/Convex settings for dev:
-//   VITE_CONVEX_URL=https://upbeat-crab-254.convex.cloud
-//   VITE_CLERK_PUBLISHABLE_KEY=pk_test_…
-//   RUNNER_SHARED_SECRET=…            (deploy:dev convex writes it to the Convex deployment)
-//   CONVEX_DEPLOY_KEY=prod:upbeat-crab-254|…   (optional, recommended: pins every Convex CLI call to that deployment)
-//
-// Environment: IMAGE_TAG (image tag; CI passes the commit SHA, a full SHA is
-// shortened to 12), IMAGE_PLATFORMS, BUILDX_CACHE (e.g. type=gha in CI: adds
-// --cache-from/--cache-to …,mode=max to both image builds).
-//
-// Requires: aws (logged in to account 442359104502), docker buildx with a
-// multi-platform builder, kubectl, helm, terraform (applied), and the Convex
-// CLI (logged in to the project, or CONVEX_DEPLOY_KEY).
+//   npm run deploy:dev                   # all: images -> control-plane -> chart -> dns -> scenarios -> frontend
+//   npm run deploy:dev -- images         # build + push both images to ECR
+//   npm run deploy:dev -- control-plane  # bundle & deploy Lambdas, sync runner secret to Secrets Manager, seed catalog
+//   npm run deploy:dev -- chart          # network-policy switch + helm upgrade on EKS
+//   npm run deploy:dev -- dns            # point *.dev.<domain> at the Ingress load balancer
+//   npm run deploy:dev -- scenarios      # publish + approve scenario bundles via admin Lambda
+//   npm run deploy:dev -- frontend       # vite build (with Cognito/API/AppSync outputs) -> S3 sync -> CloudFront invalidation
+//   npm run deploy:dev -- status         # pods, ingress, URLs
+//   npm run deploy:dev -- teardown       # helm uninstall -> wait for ALB -> delete *.dev CNAME
 
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { buildControlPlaneLambdas } from "./build-control-plane.mjs";
 import { readDevOutputs } from "./dev-outputs.mjs";
-import { convexTarget, envDevUrl, readEnvLocalValue } from "./env-local.mjs";
+import { envDevUrl, readEnvLocalValue } from "./env-local.mjs";
 import { projectRoot } from "./scenario-catalog.mjs";
 
 const CHART = "deploy/helm/learning-lab";
@@ -62,14 +48,20 @@ export function redactSecrets(text, secrets = []) {
 function run(command, args, { capture = false, env, cwd = projectRoot, allowFailure = false, redact = [], input } = {}) {
   return new Promise((resolveRun, reject) => {
     const stdin = input === undefined ? (capture ? "ignore" : "inherit") : "pipe";
-    const child = spawn(command, args, { cwd, env: { ...process.env, ...env }, stdio: [stdin, capture ? "pipe" : "inherit", capture ? "pipe" : "inherit"] });
+    const child = spawn(command, args, {
+      cwd,
+      env: { ...process.env, ...env },
+      stdio: [stdin, capture ? "pipe" : "inherit", capture ? "pipe" : "inherit"],
+    });
     let stdout = "";
     let stderr = "";
     child.stdout?.on("data", (chunk) => (stdout += chunk));
     child.stderr?.on("data", (chunk) => (stderr += chunk));
     child.on("error", (error) => reject(new Error(`${command} not found: ${error.message}`)));
     child.on("close", (code) => {
-      if (code !== 0 && !allowFailure) return reject(new Error(redactSecrets(`${command} ${args.join(" ")} exited ${code}\n${stderr}`, redact)));
+      if (code !== 0 && !allowFailure) {
+        return reject(new Error(redactSecrets(`${command} ${args.join(" ")} exited ${code}\n${stderr}`, redact)));
+      }
       resolveRun({ code, stdout, stderr });
     });
     if (input !== undefined) child.stdin.end(input);
@@ -78,29 +70,23 @@ function run(command, args, { capture = false, env, cwd = projectRoot, allowFail
 
 const sleep = (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
 
-/** Terraform outputs always; `.env.dev` values are checked by the steps that use them. */
 async function settings() {
   const outputs = await readDevOutputs();
   const value = async (name) => process.env[name] ?? (await readEnvLocalValue(name, envDevUrl));
   return {
     outputs,
-    convexUrl: await value("VITE_CONVEX_URL"),
-    clerkKey: await value("VITE_CLERK_PUBLISHABLE_KEY"),
     runnerSecret: await value("RUNNER_SHARED_SECRET"),
+    // During a rotation: still accepted until every runner has the new one.
+    previousRunnerSecret: await value("PREVIOUS_RUNNER_SHARED_SECRET"),
   };
 }
 
-const REQUIRED_SETTINGS = {
-  convexUrl: "VITE_CONVEX_URL is required (.env.dev, or CI variables/secrets)",
-  clerkKey: "VITE_CLERK_PUBLISHABLE_KEY is required for the dev frontend (.env.dev, or CI variables/secrets)",
-  runnerSecret: "RUNNER_SHARED_SECRET is required (.env.dev, or CI variables/secrets); deploy:dev convex writes it to the Convex deployment",
-};
-
-function requireSettings(config, ...names) {
-  for (const name of names) if (!config[name]) fail(REQUIRED_SETTINGS[name]);
+function requireRunnerSecret(config) {
+  if (!config.runnerSecret) {
+    fail("RUNNER_SHARED_SECRET is required (.env.dev, or CI secret); deploy:dev writes it to Secrets Manager and Helm");
+  }
 }
 
-/** IMAGE_TAG as given (a full 40-hex commit SHA is shortened to 12 like `git rev-parse --short=12`). */
 export function normalizeImageTag(value) {
   const tag = String(value).trim();
   const short = /^[0-9a-f]{40}$/.test(tag) ? tag.slice(0, 12) : tag;
@@ -108,19 +94,12 @@ export function normalizeImageTag(value) {
   return short;
 }
 
-/** `--cache-from/--cache-to` for one image when BUILDX_CACHE is set (gha caches get a per-image scope). */
 export function buildxCacheArgs(cache, scope) {
   if (!cache) return [];
   const ref = cache.startsWith("type=gha") && !/(^|,)scope=/.test(cache) ? `${cache},scope=${scope}` : cache;
   return ["--cache-from", ref, "--cache-to", `${ref},mode=max`];
 }
 
-/**
- * IMAGE_TAG when set (CI: the commit SHA — terraform init or npm may touch
- * tracked files on a runner, which must not make every CI tag "dirty");
- * otherwise the commit SHA, and a dirty tree gets a unique `-dirty-<time>`
- * suffix so a tag never names two different builds.
- */
 async function imageTag() {
   if (process.env.IMAGE_TAG) return normalizeImageTag(process.env.IMAGE_TAG);
   const { stdout } = await run("git", ["rev-parse", "--short=12", "HEAD"], { capture: true });
@@ -147,12 +126,10 @@ async function images({ outputs }) {
   const platforms = process.env.IMAGE_PLATFORMS || DEFAULT_IMAGE_PLATFORMS;
   const tag = await imageTag();
   const { stdout: password } = await run("aws", ["ecr", "get-login-password", "--region", region], { capture: true });
-  // docker login takes the password on stdin.
   await run("docker", ["login", "--username", "AWS", "--password-stdin", registry], { input: password });
 
   const sessionRef = `${outputs.ecr_repository_urls["session-workspace"]}:${tag}`;
   const platformRef = `${outputs.ecr_repository_urls.platform}:${tag}`;
-  // build.sh reads BUILDX_CACHE itself (scope session-workspace).
   await run("bash", ["images/session-workspace/build.sh", "--push", sessionRef], { env: { PLATFORMS: platforms } });
   await run("docker", [
     "buildx", "build", "--platform", platforms, "-f", "images/platform/Dockerfile", "-t", platformRef,
@@ -173,11 +150,6 @@ async function images({ outputs }) {
   return record;
 }
 
-/**
- * The digests `images` recorded, or — on a fresh machine or CI runner, e.g.
- * `deploy:dev chart` on its own — the images tagged IMAGE_TAG (or the clean
- * HEAD commit) in ECR.
- */
 async function readImageRecord({ outputs }) {
   try {
     return JSON.parse(await readFile(IMAGE_RECORD, "utf8"));
@@ -201,12 +173,6 @@ async function kubeconfig({ outputs }) {
   await run("aws", ["eks", "update-kubeconfig", "--name", outputs.cluster_name, "--region", outputs.aws_region, "--alias", KUBE_CONTEXT], { capture: true });
 }
 
-/**
- * EKS Auto Mode enforces NetworkPolicy only once this kube-system ConfigMap
- * turns the network-policy controller on. It is applied here (server-side,
- * idempotent) rather than from the chart: Auto Mode may already have the
- * ConfigMap, and Helm refuses to adopt objects it did not create.
- */
 async function enableNetworkPolicies() {
   const configMap = {
     apiVersion: "v1",
@@ -221,15 +187,9 @@ async function enableNetworkPolicies() {
   );
 }
 
-/**
- * Secrets go to Helm in a values file (mode 0600, removed afterwards), not
- * on the command line: argv is visible to other local processes and would
- * end up in error messages, and --set-string mangles `,` and `\`.
- */
 async function withSecretValues(values, callback) {
   await mkdir(BUILD_DIR, { recursive: true });
   const file = resolve(BUILD_DIR, `dev-secrets-${process.pid}-${randomBytes(4).toString("hex")}.yaml`);
-  // JSON is valid YAML, and JSON.stringify quotes and escapes every value.
   await writeFile(file, `${JSON.stringify(values)}\n`, { mode: 0o600, flag: "wx" });
   try {
     return await callback(file);
@@ -238,13 +198,95 @@ async function withSecretValues(values, callback) {
   }
 }
 
+/**
+ * Writes the runner secret to Secrets Manager (never stored in Terraform state).
+ * The AWS CLI reads it from a 0600 file: argv is visible to every process.
+ */
+export async function putRunnerSecret({ outputs, runnerSecret, previousRunnerSecret }, exec = run) {
+  const value = {
+    runnerSharedSecret: runnerSecret,
+    ...(previousRunnerSecret ? { previousRunnerSharedSecret: previousRunnerSecret } : {}),
+  };
+  await withSecretValues(value, (file) =>
+    exec(
+      "aws",
+      [
+        "secretsmanager", "put-secret-value",
+        "--secret-id", outputs.runner_secret_arn,
+        "--secret-string", `file://${file}`,
+        "--region", outputs.aws_region,
+      ],
+      { capture: true, redact: [runnerSecret, previousRunnerSecret] },
+    ),
+  );
+}
+
+async function controlPlane(config) {
+  requireRunnerSecret(config);
+  const { outputs } = config;
+  const region = outputs.aws_region;
+
+  // 1. Bundle all 4 Lambdas with esbuild
+  const bundles = await buildControlPlaneLambdas({ zip: true });
+
+  // 2. Push the runner shared secret to Secrets Manager
+  await putRunnerSecret(config);
+
+  // 3. Update each Lambda function's deployment package
+  const fnNames = outputs.lambda_function_names;
+  for (const [key, fnName] of Object.entries(fnNames)) {
+    const bundle = bundles[key];
+    if (!bundle) fail(`missing Lambda bundle for ${key}`);
+    await run(
+      "aws",
+      [
+        "lambda", "update-function-code",
+        "--function-name", fnName,
+        "--zip-file", `fileb://${bundle.zipPath}`,
+        "--region", region,
+      ],
+      { capture: true },
+    );
+    await run(
+      "aws",
+      ["lambda", "wait", "function-updated", "--function-name", fnName, "--region", region],
+      { capture: true },
+    );
+  }
+
+  // 4. Seed the scenario catalog via the IAM-only admin Lambda
+  const dir = await mkdtemp(join(tmpdir(), "llp-seed-"));
+  const outFile = join(dir, "seed.json");
+  try {
+    const { stdout } = await run(
+      "aws",
+      [
+        "lambda", "invoke",
+        "--function-name", outputs.admin_lambda_name,
+        "--region", region,
+        "--cli-binary-format", "raw-in-base64-out",
+        "--payload", JSON.stringify({ action: "seedCatalog" }),
+        outFile,
+      ],
+      { capture: true },
+    );
+    const meta = JSON.parse(stdout || "{}");
+    const responseText = await readFile(outFile, "utf8");
+    if (meta.FunctionError) fail(`admin Lambda seedCatalog failed: ${responseText}`);
+    console.log(`[deploy-dev] control-plane deployed and seeded: ${responseText.trim()}`);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 async function chart(config) {
-  requireSettings(config, "convexUrl", "runnerSecret");
-  const { outputs, convexUrl, runnerSecret } = config;
+  requireRunnerSecret(config);
+  const { outputs, runnerSecret } = config;
+  const controlPlaneUrl = outputs.api_url;
   const record = await readImageRecord(config);
   await kubeconfig(config);
   await enableNetworkPolicies();
-  await withSecretValues({ convexUrl, runnerSecret }, (secretsFile) =>
+  await withSecretValues({ controlPlaneUrl, runnerSecret }, (secretsFile) =>
     run(
       "helm",
       [
@@ -292,65 +334,33 @@ async function dns(config) {
   const { outputs } = config;
   await kubeconfig(config);
   const hostname = await ingressHostname({ waitMs: 5 * 60 * 1000 });
-  if (!hostname) fail("the Ingress has no load balancer hostname yet (kubectl -n learning-lab describe ingress llp-gateway)");
+  if (!hostname) fail("the Ingress has no load balancer hostname yet");
   const name = wildcardRecordName(outputs);
   const change = {
     Comment: "learning-lab dev gateway (scripts/deploy-dev.mjs)",
     Changes: [{ Action: "UPSERT", ResourceRecordSet: { Name: name, Type: "CNAME", TTL: 60, ResourceRecords: [{ Value: hostname }] } }],
   };
   await run("aws", ["route53", "change-resource-record-sets", "--hosted-zone-id", outputs.dns_zone_id, "--change-batch", JSON.stringify(change)], { capture: true });
-  console.log(`[deploy-dev] ${name.slice(0, -1)} → ${hostname}`);
-}
-
-async function convexEnvGet(target, name) {
-  const { code, stdout } = await run("npx", target.args(["convex", "env", "get", name, "--prod"]), { capture: true, allowFailure: true, env: target.env });
-  return code === 0 ? stdout.trim() : "";
-}
-
-async function convex(config) {
-  requireSettings(config, "convexUrl", "runnerSecret");
-  const { convexUrl, runnerSecret } = config;
-  const target = await convexTarget();
-  const deployment = target.deployKey
-    ? `the deployment of CONVEX_DEPLOY_KEY (${target.deployKey.split("|")[0]})`
-    : `the prod deployment of ${(await readEnvLocalValue("CONVEX_DEPLOYMENT", new URL("../.env.local", import.meta.url))) ?? "the .env.local project"}`;
-  console.log(`[deploy-dev] convex target: ${deployment}; expected ${convexUrl}`);
-  // A deployment that says it is something other than dev is the wrong one.
-  const before = await convexEnvGet(target, "HOSTED_ENVIRONMENT");
-  if (before && before !== "dev") fail(`the Convex target has HOSTED_ENVIRONMENT=${before}, not dev; set CONVEX_DEPLOY_KEY (.env.dev, or the CI secret) to pin the dev deployment`);
-
-  const options = { env: target.env, redact: [runnerSecret, target.deployKey] };
-  await run("npx", target.args(["convex", "env", "set", "HOSTED_ENVIRONMENT", "dev", "--prod"]), options);
-  // The Convex CLI only takes the value on argv; it is redacted from errors.
-  await run("npx", target.args(["convex", "env", "set", "RUNNER_SHARED_SECRET", runnerSecret, "--prod"]), { ...options, capture: true });
-  await run("npx", ["convex", "deploy", "--yes"], options);
-  const after = await convexEnvGet(target, "HOSTED_ENVIRONMENT");
-  if (after !== "dev") fail(`HOSTED_ENVIRONMENT on the Convex target reads ${JSON.stringify(after)} after the deploy, expected "dev"`);
-  await run("npx", target.args(["convex", "run", "labs:seedCatalogInternal", "--prod"]), options);
-  console.log(`[deploy-dev] convex deployed (${deployment}) and catalog seeded`);
+  console.log(`[deploy-dev] ${name.slice(0, -1)} -> ${hostname}`);
 }
 
 async function scenarios() {
   await run("node", ["scripts/publish-scenarios.mjs"]);
 }
 
-async function frontend(config) {
-  requireSettings(config, "convexUrl", "clerkKey");
-  const { outputs, convexUrl, clerkKey } = config;
-  // Explicit env wins over every .env file Vite loads (.env, .env.local,
-  // .env.production[.local]); other VITE_ values in those files still apply.
+async function frontend({ outputs }) {
   await run("npx", ["vite", "build", "--mode", "production"], {
     env: {
-      VITE_CONVEX_URL: convexUrl,
+      VITE_API_URL: outputs.api_url,
       VITE_AUTH_MODE: "configured",
-      VITE_CLERK_PUBLISHABLE_KEY: clerkKey,
+      VITE_COGNITO_DOMAIN: outputs.cognito_domain,
+      VITE_COGNITO_CLIENT_ID: outputs.cognito_client_id,
+      VITE_APPSYNC_EVENTS_URL: outputs.appsync_events_realtime_domain,
+      VITE_APPSYNC_HTTP_DOMAIN: outputs.appsync_events_http_domain,
       VITE_PRODUCT_SURFACE: "dev",
     },
   });
   const bucket = `s3://${outputs.frontend_bucket}`;
-  // Hashed chunks first, cached for a year and never deleted, so a tab still
-  // running the previous build can load its lazy chunks; then the shell
-  // (index.html and friends) with no-cache so the next load sees this build.
   await run("aws", ["s3", "sync", "dist/assets/", `${bucket}/assets/`, "--cache-control", "public,max-age=31536000,immutable", "--region", outputs.aws_region]);
   await run("aws", ["s3", "sync", "dist/", `${bucket}/`, "--exclude", "assets/*", "--cache-control", "no-cache", "--region", outputs.aws_region]);
   await run("aws", ["cloudfront", "create-invalidation", "--distribution-id", outputs.cloudfront_distribution_id, "--paths", "/*"], { capture: true });
@@ -365,19 +375,7 @@ async function status(config) {
   await run("kubectl", ["--context", KUBE_CONTEXT, "-n", NAMESPACE, "get", "ingress"], { allowFailure: true });
   await run("kubectl", ["--context", KUBE_CONTEXT, "-n", NAMESPACE, "logs", "deployment/llp-dispatcher", "--tail=10"], { allowFailure: true });
   await run("kubectl", ["--context", KUBE_CONTEXT, "-n", NAMESPACE, "get", "cronjob,job", "-l", "app.kubernetes.io/name=llp-reaper"], { allowFailure: true });
-  const hostname = await ingressHostname(config);
-  if (hostname) {
-    // The CloudWatch LoadBalancer dimension (app/<name>/<id>) for the gateway 5xx alarm.
-    const { stdout } = await run(
-      "aws",
-      ["elbv2", "describe-load-balancers", "--region", outputs.aws_region, "--query", `LoadBalancers[?DNSName=='${hostname}'].LoadBalancerArn`, "--output", "text"],
-      { capture: true, allowFailure: true },
-    );
-    const arn = stdout.trim();
-    const suffix = arn.includes(":loadbalancer/") ? arn.slice(arn.indexOf(":loadbalancer/") + ":loadbalancer/".length) : null;
-    if (suffix) console.log(`[deploy-dev] gateway ALB ${suffix} (set gateway_alb_arn_suffix in dev.tfvars for the 5xx alarm)`);
-  }
-  console.log(`[deploy-dev] app ${outputs.app_url}; sessions *.${outputs.environment_domain}`);
+  console.log(`[deploy-dev] app ${outputs.app_url}; api ${outputs.api_url}; sessions *.${outputs.environment_domain}`);
 }
 
 async function waitFor(description, check, { timeoutMs, intervalMs = 10_000 }) {
@@ -390,12 +388,6 @@ async function waitFor(description, check, { timeoutMs, intervalMs = 10_000 }) {
   }
 }
 
-/**
- * Removes what Terraform does not own so `infra:dev:destroy` can finish: the
- * ALB and its security groups (created by the Ingress; they would block the
- * VPC, subnet and certificate deletes) and the *.dev CNAME (Terraform cannot
- * delete a zone that still has it).
- */
 async function teardown(config) {
   const { outputs } = config;
   await kubeconfig(config);
@@ -406,8 +398,6 @@ async function teardown(config) {
   if (uninstall.code !== 0 && !/not found/i.test(uninstall.stderr)) fail(`helm uninstall failed:\n${uninstall.stderr}`);
   console.log(`[deploy-dev] ${uninstall.code === 0 ? "release uninstalled" : "release was not installed"}`);
 
-  // The Ingress keeps a finalizer until the load balancer controller has
-  // deleted the ALB, so its disappearance is the first signal.
   const ingressGone = await waitFor(
     "the gateway Ingress to be deleted",
     async () => {
@@ -416,9 +406,8 @@ async function teardown(config) {
     },
     { timeoutMs: 10 * 60 * 1000 },
   );
-  if (!ingressGone) fail("the llp-gateway Ingress still exists after 10 min (kubectl -n learning-lab describe ingress llp-gateway)");
+  if (!ingressGone) fail("the llp-gateway Ingress still exists after 10 min");
 
-  // Then the ALB itself, in this VPC (the load balancer controller names them k8s-…).
   const albsGone = await waitFor(
     "the gateway load balancer to be deleted",
     async () => {
@@ -432,9 +421,8 @@ async function teardown(config) {
     },
     { timeoutMs: 5 * 60 * 1000 },
   );
-  if (!albsGone) fail("a k8s-* load balancer is still present after 5 min; delete it in the EC2 console before destroying");
+  if (!albsGone) fail("a k8s-* load balancer is still present after 5 min");
 
-  // Route 53 deletes need the record exactly as it is.
   const name = wildcardRecordName(outputs);
   const { stdout } = await run(
     "aws",
@@ -453,18 +441,16 @@ async function teardown(config) {
   console.log("[deploy-dev] cluster workloads removed; now run: npm run infra:dev:destroy");
 }
 
-const COMMANDS = { images, convex, chart, dns, scenarios, frontend, status, teardown };
+const COMMANDS = { images, "control-plane": controlPlane, chart, dns, scenarios, frontend, status, teardown };
 
 async function main(argv) {
   const command = argv[0] ?? "all";
   if (command !== "all" && !COMMANDS[command]) fail(`unknown command ${command} (all|${Object.keys(COMMANDS).join("|")})`);
   const config = await settings();
   if (command !== "all") return COMMANDS[command](config);
-  // Convex first: the deployment holds the runner secret the pods will use
-  // and the catalog the scenario approvals are keyed by.
-  requireSettings(config, "convexUrl", "runnerSecret", "clerkKey");
+  requireRunnerSecret(config);
   await images(config);
-  await convex(config);
+  await controlPlane(config);
   await chart(config);
   await dns(config);
   await scenarios(config);

@@ -5,7 +5,7 @@ type State = { error: Error | null };
 
 /**
  * Shows a message with a reload link instead of a blank page when a page
- * throws while rendering (a Convex query error, an unexpected gateway body).
+ * throws while rendering (a failed control-plane query, an unexpected gateway body).
  * Layout keys it by path, so navigating away clears the error.
  */
 export class ErrorBoundary extends Component<Props, State> {

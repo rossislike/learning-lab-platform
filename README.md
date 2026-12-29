@@ -2,8 +2,9 @@
 
 Browser-based, Killercoda-style learning labs: terminal-first scenarios with
 step-by-step instructions, plus OpenVSCode and a live preview for React
-exercises. Convex is the control plane; every learner session is a Kubernetes
-pod — `kind` locally, EKS in `dev`.
+exercises. The control plane is an AWS serverless application (API Gateway,
+Lambda, DynamoDB, Cognito) that also runs as a local Node server; every learner
+session is a Kubernetes pod — `kind` locally, EKS in `dev`.
 
 > **Status (2026-12-25):** the redesign (phases 0–6) is complete and runs locally
 > on `kind`. The AWS `dev` environment is deliberately torn down; pushes to
@@ -28,29 +29,35 @@ Reference screenshots are in [`docs/2026-10-22/`](docs/2026-10-22/).
 ```mermaid
 flowchart TB
   browser["Learner browser<br/>React + Vite UI"]
-  clerk["Clerk identity"]
-  convex["Convex control plane<br/>scenarios, steps, sessions, progress"]
+  cognito["Amazon Cognito<br/>Managed Login"]
+  api["Control plane<br/>API Gateway + Lambda<br/>(local: Node server)"]
+  db["DynamoDB<br/>scenarios, steps, sessions, progress"]
+  events["AppSync Events<br/>(local: SSE)"]
   scenarios["Scenario bundles<br/>scenarios/&lt;area&gt;/&lt;slug&gt;"]
 
   subgraph cluster["Kubernetes (kind locally, EKS Auto Mode in dev)"]
     gateway["Session gateway<br/>auth cookie, HTTP + WS proxy"]
-    dispatcher["Dispatcher<br/>polls Convex, creates/reaps pods"]
+    dispatcher["Dispatcher<br/>polls the control plane, creates/reaps pods"]
     pod["Session pod (one per session)<br/>session agent: PTYs, editor proxy, step scripts<br/>OpenVSCode · Vite · bash"]
   end
 
-  browser -->|JWT| clerk
-  browser -->|queries + mutations| convex
-  convex -->|validates JWT| clerk
-  scenarios -->|import + bundle| convex
-  dispatcher -->|claims requested sessions| convex
+  browser -->|sign-in, PKCE| cognito
+  browser -->|queries + mutations, access token| api
+  api --> db
+  db -->|stream| events
+  events -->|invalidations| browser
+  scenarios -->|import + bundle| api
+  dispatcher -->|claims requested sessions| api
   dispatcher -->|creates| pod
   browser -->|/s/:routeId/*| gateway
   gateway -->|:7000| pod
-  pod -->|readiness, step results| convex
+  gateway -->|checks grants| api
+  pod -->|step results| api
 ```
 
 Decisions: [`docs/decisions/`](docs/decisions/). The redesign is ADR 0005
-(Kubernetes), 0006 (manifest v2), and 0007 (local + dev only). The design intent of ADRs
+(Kubernetes), 0006 (manifest v2), and 0007 (local + dev only); ADR 0008
+moved the control plane and sign-in from Convex and Clerk to AWS. The design intent of ADRs
 0002–0004 (workspace storage, routing, secure session access) carries over;
 their ECS-specific mechanics are replaced by ADR 0005.
 
@@ -60,8 +67,8 @@ their ECS-specific mechanics are replaced by ADR 0005.
 |---|---|---|
 | Cluster | `kind` on Docker Desktop | EKS Auto Mode, `us-east-2` |
 | Frontend | Vite dev server | S3 + CloudFront |
-| Convex | `npx convex dev` | `prod:upbeat-crab-254` |
-| Clerk | development instance, optional | development instance, required |
+| Control plane | `npm run control-plane:dev` (in-memory, or DynamoDB Local) | API Gateway + Lambda + DynamoDB |
+| Sign-in | off, or a Cognito pool | Amazon Cognito, required |
 
 Full detail in [`config/hosted-environments.json`](config/hosted-environments.json)
 and ADR 0007. AWS infrastructure lives under [`infra/aws/`](infra/aws/README.md);
@@ -74,13 +81,13 @@ right now: see [Full teardown](infra/aws/README.md#full-teardown).
 | Path | Purpose |
 |---|---|
 | `src/` | React frontend: areas → scenarios → scenario shell (`pages/`, `components/`, `lib/useScenarioSession.ts`) |
-| `convex/` | Control plane: schema, sessions, scenarios, progress, access |
-| `runner/` | `session-agent/` (inside each session pod), `dispatcher/` (Convex → pods), `gateway/` (ADR 0004 ingress), `shared/` |
+| `control-plane/` | Control plane: `domain/` rules, `application/` services, `adapters/` (DynamoDB, HTTP, Lambda, AppSync Events), `local/` server ([data model](docs/dynamodb-data-model.md)) |
+| `runner/` | `session-agent/` (inside each session pod), `dispatcher/` (sessions → pods), `gateway/` (ADR 0004 ingress), `shared/` |
 | `deploy/` | Helm chart (`helm/learning-lab`) and the kind cluster template |
 | `images/` | `session-workspace` (per-session: agent, OpenVSCode, Node, git) and `platform` (dispatcher + gateway) |
 | `scenarios/` | Scenario catalog (manifest v2): `<area>/area.json`, `<area>/<slug>/` with steps, scripts, and react workspaces |
 | `scripts/` | Import, smoke tests, dev supervisor, `deploy-dev.mjs`, `publish-scenarios.mjs` |
-| `infra/aws/` | Terraform: state backend, account security, `modules/eks-platform` + the `environments/dev` root |
+| `infra/aws/` | Terraform: state backend, account security, `modules/eks-platform`, `modules/control-plane` + the `environments/dev` root |
 | `docs/` | Design, decisions, authoring guide, manual test scripts |
 
 ## Local setup
@@ -91,22 +98,21 @@ Requires Node 22, Docker Desktop, `kind`, `kubectl`, and `helm`
 ```bash
 npm install
 cp .env.example .env.local           # set RUNNER_SHARED_SECRET
-npx convex dev                       # copy the printed URL into VITE_CONVEX_URL in .env.local
-npx convex env set RUNNER_SHARED_SECRET <same value>
-npx convex env set ALLOW_UNAUTHENTICATED_LOCAL_MODE true
-npm run dev:all                      # convex dev + vite + `cluster up` (kind, images, Helm chart)
+npm run dev:all                      # control plane + vite + `cluster up` (kind, images, Helm chart)
 ```
 
-`convex/_generated` is committed: `npx convex dev` regenerates it whenever
-`convex/` changes, so commit its changes with the functions that caused them
-(CI type-checks against the committed copy and never runs codegen).
+The local control plane listens on `http://127.0.0.1:8787` and keeps its data in
+memory: the catalog is seeded at startup and sessions are gone after a restart.
+Set `DYNAMODB_ENDPOINT` to a DynamoDB Local to keep them. It accepts browser
+requests only from the dashboard's own origins, because learner code runs on
+`pv-<id>.lab.localhost` in the same browser.
 
 Then open **http://app.lab.localhost:8080**. The gateway proxies the Vite
 dev server under the app host, so the app and the session endpoints
 (`ws-<id>.lab.localhost`, `pv-<id>.lab.localhost`) are same-site and the
 workspace cookie set by `POST /__llp/bootstrap` is sent; `http://localhost:5174`
-renders the catalog but cannot open a workspace. Go to `/admin` once and click
-`Seed scenarios`, then pick an area and a scenario: the shell requests a
+renders the catalog but cannot open a workspace. Pick an area and a scenario
+(after editing manifests: `/admin` → `Seed scenarios`): the shell requests a
 session, waits for the pod, bootstraps access, and shows the terminal (and the
 editor/preview tabs for React scenarios). Sessions run as pods on the kind
 cluster behind the gateway at `http://127.0.0.1:8080`; `npm run gateway:smoke`
@@ -125,11 +131,12 @@ npm run cluster:deploy        # after changing runner/ or images/
 npm run scenarios:import      # re-import manifests after editing
 npm run scenarios:smoke -- --scenario first-commit
 npm run agent:integration     # drive the session image over Docker
-npm run test:runner           # unit tests for convex/, scripts/, runner/
+npm run test:runner           # unit tests for control-plane/, scripts/, runner/
 npm run test:web              # unit tests for the frontend's pure pieces (src/lib)
 npm run lint && npm run build
+npm run infra:test            # Terraform tests of modules/control-plane (mock providers)
 npm run infra:dev:plan        # Terraform for dev (docs/dev-environment.md)
-npm run deploy:dev            # images → convex → chart → dns → scenarios → frontend
+npm run deploy:dev            # images → control-plane → chart → dns → scenarios → frontend
 ```
 
 Scenario authoring: [`docs/scenario-authoring.md`](docs/scenario-authoring.md).
@@ -148,10 +155,11 @@ Details and the one-time repository variables/secrets:
 
 ## Troubleshooting
 
-- Session stuck in `requested`: the dispatcher is not running or cannot reach Convex — `npm run cluster:status`.
+- Session stuck in `requested`: the dispatcher is not running or cannot reach the control plane — `npm run cluster:status`.
 - Session `errored` with "did not become ready": `kubectl -n sessions describe pod <podName>`; usually the image is not loaded into kind (`npm run cluster:deploy`) or the scenario mount is missing.
 - Gateway 401 in the browser: bootstrap the host first (the Phase 4 shell does this; `npm run gateway:smoke -- --keep` prints a one-time dev link).
-- Convex URL mismatch: `.env.local` must match the URL printed by `npx convex dev`, and `RUNNER_SHARED_SECRET` must match the Convex env.
+- Dispatcher or gateway gets "Runner authorization failed": the chart and the control plane read `RUNNER_SHARED_SECRET` from `.env.local` at different times — restart `npm run control-plane:dev`, then `npm run cluster:deploy`.
+- Pods cannot reach the control plane although it runs: on Docker Desktop `host.docker.internal` reaches the host's loopback; elsewhere start it with `CONTROL_PLANE_HOST=0.0.0.0` (which also exposes it to your network).
 - Dashboard shows "Blocked request. This host is not allowed" under `app.lab.localhost`: `vite.config.ts` must list `.lab.localhost` and `host.docker.internal` in `server.allowedHosts` (it does by default).
 - `kind load docker-image` fails (containerd import errors, Docker Desktop quirks): `docker save learning-lab/platform:dev -o build/platform.tar && kind load image-archive build/platform.tar --name learning-lab` (same for the session image).
 - `npm run dispatcher:once` from this machine: scale the in-cluster dispatcher to 0 first (`kubectl -n learning-lab scale deploy/llp-dispatcher --replicas=0`), otherwise it holds the lease and the local tick is skipped; scale back to 1 afterwards.

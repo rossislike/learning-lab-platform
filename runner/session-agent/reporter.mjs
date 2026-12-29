@@ -1,13 +1,21 @@
-// Reports step results to Convex over its HTTP API using the session-bound
-// agent token (never the runner secret). `recordStepResult` resolves — never
-// rejects — with { reported, value | error }, so the verify response can say
-// whether Convex has the result. Transport failures and 5xx are retried with
-// a per-attempt timeout under a total deadline; application errors returned
-// by Convex (`status: "error"`, 4xx) are not retried.
+// Reports step results to the control plane over its HTTP API using the
+// session-bound agent token (never the runner secret). `recordStepResult`
+// resolves — never rejects — with { reported, value | error }, so the verify
+// response can say whether the control plane has the result. Transport
+// failures, 429 and 5xx are retried with backoff and a per-attempt timeout
+// under a total deadline; application errors (`status: "error"`, other 4xx)
+// are not. Every attempt carries the same idempotency key, so a retry after a
+// lost response is not counted as another attempt by the learner.
+
+import { randomUUID } from "node:crypto"
 
 const MAX_ATTEMPTS = 3
 const ATTEMPT_TIMEOUT_MS = 8000
 const TOTAL_TIMEOUT_MS = 15_000
+const BACKOFF_BASE_MS = 500
+
+/** Half fixed, half random, so agents that failed together do not retry together. */
+const backoffMs = (attempt) => BACKOFF_BASE_MS * 2 ** (attempt - 1) * (0.5 + Math.random() / 2)
 
 export function createReporter({
   convexUrl,
@@ -47,14 +55,18 @@ export function createReporter({
         const body = await response.json().catch(() => ({}))
         if (response.ok && body.status === "success") return body.value
         lastError = new Error(body.errorMessage ?? `HTTP ${response.status}`)
-        if (body.status === "error") break
-        if (response.status >= 400 && response.status < 500) break
+        // The status first: a throttled or failed call also has an error body.
+        const transient = response.status === 429 || response.status >= 500
+        if (!transient && (body.status === "error" || response.status >= 400)) break
       } catch (error) {
         lastError = controller.signal.aborted ? controller.signal.reason : error
       } finally {
         clearTimeout(timer)
       }
-      if (attempt < MAX_ATTEMPTS) await new Promise((resolve) => setTimeout(resolve, Math.min(500 * attempt, Math.max(deadline - Date.now(), 0))))
+      if (attempt < MAX_ATTEMPTS) {
+        const pause = Math.min(backoffMs(attempt), Math.max(deadline - Date.now(), 0))
+        await new Promise((resolve) => setTimeout(resolve, pause))
+      }
     }
     throw lastError ?? new Error("reporting deadline exceeded")
   }
@@ -69,6 +81,7 @@ export function createReporter({
           stepIndex,
           passed,
           output,
+          idempotencyKey: randomUUID(),
         })
         return { reported: true, value }
       } catch (error) {

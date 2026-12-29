@@ -77,7 +77,7 @@ async function main() {
     image: process.env.SESSION_IMAGE ?? "learning-lab/session-workspace:dev",
     imagePullPolicy: process.env.SESSION_IMAGE_PULL_POLICY ?? "IfNotPresent",
     agentPort: Number(process.env.AGENT_PORT ?? 7000),
-    convexUrl: required("CONVEX_URL"),
+    convexUrl: process.env.CONTROL_PLANE_URL || required("CONVEX_URL"),
     bundle: bundleConfig(),
     hostSuffix: required("GATEWAY_HOST_SUFFIX"),
     publicScheme: process.env.GATEWAY_PUBLIC_SCHEME ?? "http",

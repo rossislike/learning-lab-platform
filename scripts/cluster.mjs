@@ -7,8 +7,8 @@
 //   npm run cluster:logs      follow dispatcher + gateway logs
 //   npm run cluster:down      delete the cluster
 //
-// Convex URL and the runner secret come from .env.local (VITE_CONVEX_URL,
-// RUNNER_SHARED_SECRET) unless CONVEX_URL / RUNNER_SHARED_SECRET are set.
+// The control-plane URL and the runner secret come from .env.local unless
+// CONTROL_PLANE_URL / RUNNER_SHARED_SECRET are set.
 // Requires: docker, kind, kubectl, helm.
 
 import { spawn } from "node:child_process";
@@ -68,11 +68,16 @@ async function requireTools() {
 
 async function settings() {
   const envLocal = new URL("../.env.local", import.meta.url);
-  const convexUrl = process.env.CONVEX_URL ?? (await readEnvLocalValue("VITE_CONVEX_URL", envLocal));
+  const rawUrl =
+    process.env.CONTROL_PLANE_URL ??
+    (await readEnvLocalValue("CONTROL_PLANE_URL", envLocal)) ??
+    (await readEnvLocalValue("VITE_API_URL", envLocal)) ??
+    "http://host.docker.internal:8787";
+  // Inside kind pods, loopback on the developer's host is reached via host.docker.internal.
+  const controlPlaneUrl = rawUrl.replace(/^http:\/\/(127\.0\.0\.1|localhost)(?=:|\/|$)/i, "http://host.docker.internal");
   const runnerSecret = process.env.RUNNER_SHARED_SECRET ?? (await readEnvLocalValue("RUNNER_SHARED_SECRET", envLocal));
-  if (!convexUrl) fail("CONVEX_URL (or VITE_CONVEX_URL in .env.local) is required");
-  if (!runnerSecret) fail("RUNNER_SHARED_SECRET (in .env.local) is required and must match the Convex deployment");
-  return { convexUrl, runnerSecret, appUpstream: process.env.GATEWAY_APP_UPSTREAM ?? "host.docker.internal:5174" };
+  if (!runnerSecret) fail("RUNNER_SHARED_SECRET (in .env.local) is required and must match the control plane");
+  return { controlPlaneUrl, runnerSecret, appUpstream: process.env.GATEWAY_APP_UPSTREAM ?? "host.docker.internal:5174" };
 }
 
 async function clusterExists() {
@@ -121,14 +126,14 @@ async function recoverPendingRelease() {
 }
 
 async function deployChart() {
-  const { convexUrl, runnerSecret, appUpstream } = await settings();
+  const { controlPlaneUrl, runnerSecret, appUpstream } = await settings();
   await recoverPendingRelease();
   // --set-string: these values are opaque strings (a URL with ":" and "//", a
   // secret that may look like a number or contain ","), never YAML to parse.
   await helm([
     "upgrade", "--install", RELEASE, "deploy/helm/learning-lab",
     "--namespace", NAMESPACE, "--create-namespace",
-    "--set-string", `convexUrl=${escapeSetValue(convexUrl)}`,
+    "--set-string", `controlPlaneUrl=${escapeSetValue(controlPlaneUrl)}`,
     "--set-string", `runnerSecret=${escapeSetValue(runnerSecret)}`,
     "--set-string", `gateway.appUpstream=${escapeSetValue(appUpstream)}`,
     "--set-string", `images.session=${escapeSetValue(IMAGES.session)}`,

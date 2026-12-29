@@ -15,8 +15,11 @@ const MAX_AGE_MS = 24 * 3600_000;
 const RETRY_MS = 30_000;
 
 type Store = Pick<Storage, "getItem" | "setItem" | "removeItem">;
-/** `owner` is missing in local mode, which has no accounts. */
-type Entry = { url: string; at: number; owner?: string };
+/**
+ * `owner` is missing in local mode, which has no accounts. `revoke` marks a grant
+ * whose learner signed out: it must go, whoever uses the browser next.
+ */
+type Entry = { url: string; at: number; owner?: string; revoke?: true };
 
 type Options = {
   /** A function: where storage is blocked, reading `localStorage` itself throws. */
@@ -33,7 +36,7 @@ export function createEndpointMemory({
   now = Date.now,
   schedule = (run) => void setTimeout(run, RETRY_MS),
 }: Options) {
-  /** The signed-in account, null when signed out, undefined before Clerk loaded and in local mode. */
+  /** The signed-in account, null when signed out, undefined before anyone signed in on this page and in local mode. */
   let owner: string | null | undefined;
   /** What storage could not take (blocked or full): remembered for this page only. */
   let unsaved: Entry[] | null = null;
@@ -67,18 +70,24 @@ export function createEndpointMemory({
     }
   }
 
-  function remember(urls: string[], grantee: string | undefined) {
+  function remember(urls: string[], grantee: string | undefined, revoke = false) {
     const at = now();
-    write([...read().filter((entry) => !urls.includes(entry.url)), ...urls.map((url) => ({ url, at, owner: grantee }))]);
+    const granted = urls.map((url): Entry => ({ url, at, owner: grantee, ...(revoke ? { revoke } : {}) }));
+    write([...read().filter((entry) => !urls.includes(entry.url)), ...granted]);
   }
 
   function forget(urls: string[]) {
     write(read().filter((entry) => !urls.includes(entry.url)));
   }
 
-  /** Revokes the grants of everyone but the current owner; one that is not confirmed stays remembered and is retried. */
+  /**
+   * Revokes the grants of everyone but the current owner; one that is not
+   * confirmed stays remembered and is retried. While nobody signed in on this
+   * page, only grants marked for revocation count: the others may belong to a
+   * learner who is still working in another tab.
+   */
   async function revokeOthers() {
-    const others = read().filter((entry) => entry.owner !== owner);
+    const others = read().filter((entry) => entry.revoke || (owner !== undefined && entry.owner !== owner));
     const confirmed = await Promise.all(others.map((entry) => logout(entry.url)));
     // A host being opened may still get its cookie after this logout.
     const done = others.filter((entry, index) => confirmed[index] && !opening.has(entry.url));
@@ -98,9 +107,20 @@ export function createEndpointMemory({
   return {
     forget,
 
-    /** The account now using this browser (null: signed out). Everyone else's grants are revoked. */
+    /**
+     * The account now using this browser, or null when the learner signed out.
+     * Everyone else's grants are revoked. "Not signed in yet" (a page load, the
+     * sign-in callback) is not a sign-out and must not be reported as null.
+     */
     async setOwner(next: string | null) {
       owner = next;
+      // Before the first request: the page may be gone before it is answered.
+      if (next === null) write(read().map((entry) => ({ ...entry, revoke: true })));
+      await revokeOthers();
+    },
+
+    /** On page load: finishes the revocations an earlier page could not confirm. */
+    async resume() {
       await revokeOthers();
     },
 
@@ -121,7 +141,7 @@ export function createEndpointMemory({
         return await open(isCurrent);
       } finally {
         urls.forEach((url) => opening.delete(url));
-        remember(urls, grantee);
+        remember(urls, grantee, !isCurrent());
         if (!isCurrent()) void revokeOthers();
       }
     },

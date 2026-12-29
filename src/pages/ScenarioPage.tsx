@@ -1,6 +1,5 @@
 import { Link, useParams } from "react-router";
-import { useQuery } from "convex/react";
-import { api } from "../../convex/_generated/api";
+import { api, useControlPlaneQuery } from "../lib/controlPlaneApi";
 import { InstructionPane } from "../components/InstructionPane";
 import { WorkspacePane } from "../components/WorkspacePane";
 import { env } from "../lib/env";
@@ -19,14 +18,14 @@ export function ScenarioPage() {
 }
 
 function ScenarioShell({ area, slug }: { area: string; slug: string }) {
-  const lab = useQuery(api.labs.getBySlug, { slug });
+  const lab = useControlPlaneQuery(api.labs.getBySlug, { slug });
   const match = matchScenario(lab, area);
   // A scenario opened under the wrong area gets no session requested for it.
   const state = useScenarioSession(match === "found" ? lab : null, env.defaultLearnerLabel);
   const workspace = useWorkspace();
   const now = useNow(15_000);
   const finished = Boolean(lab) && state.currentStep > state.stepCount;
-  const areaLabs = useQuery(api.labs.listByArea, finished ? { area } : "skip");
+  const areaLabs = useControlPlaneQuery(api.labs.listByArea, finished ? { area } : "skip");
 
   if (match === "unknown") {
     return (

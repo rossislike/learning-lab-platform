@@ -228,7 +228,7 @@ async function assertReactWorkspace({ scenarioDir, display }) {
 
 // --- The seed record
 
-/** Shape stored in Convex (and written to convex/scenarioSeedData.ts). */
+/** Shape stored by the control plane (and written to control-plane/domain/scenarioSeedData.ts). */
 export function toSeedRecord(scenario, areasBySlug) {
   const { manifest } = scenario;
   const area = areasBySlug.get(manifest.area);

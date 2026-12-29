@@ -70,3 +70,21 @@ variable "github_sub_claim_prefix" {
   type        = string
   default     = null
 }
+
+variable "lambda_function_arns" {
+  description = "Control-plane Lambda function ARNs that deploy-dev updates."
+  type        = list(string)
+  default     = []
+}
+
+variable "admin_lambda_arn" {
+  description = "IAM-only admin Lambda ARN invoked during deploy (seedCatalog, approveArtifact)."
+  type        = string
+  default     = null
+}
+
+variable "runner_secret_arn" {
+  description = "Secrets Manager ARN for RUNNER_SHARED_SECRET updated during deploy."
+  type        = string
+  default     = null
+}

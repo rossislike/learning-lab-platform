@@ -42,7 +42,7 @@ async function main() {
   const scenario = await loadScenario(scenarioDir)
   const backend = await loadPtyBackend({ logger })
   const reporter = createReporter({
-    convexUrl: process.env.CONVEX_URL,
+    convexUrl: process.env.CONTROL_PLANE_URL || process.env.CONVEX_URL,
     sessionId: process.env.SESSION_ID,
     sessionToken: process.env.SESSION_TOKEN,
     logger,

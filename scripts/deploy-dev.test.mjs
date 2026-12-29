@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { access, readFile, stat } from "node:fs/promises";
 import test from "node:test";
-import { buildxCacheArgs, normalizeImageTag, redactSecrets } from "./deploy-dev.mjs";
+import { buildxCacheArgs, normalizeImageTag, putRunnerSecret, redactSecrets } from "./deploy-dev.mjs";
 
 test("redactSecrets removes every occurrence of each secret and ignores empty ones", () => {
   const message = "npx convex env set RUNNER_SHARED_SECRET s3cr,et\\x --prod exited 1\nbad value s3cr,et\\x";
@@ -21,4 +22,28 @@ test("BUILDX_CACHE: off when unset, gha caches get a per-image scope", () => {
   assert.deepEqual(buildxCacheArgs("type=gha", "platform"), ["--cache-from", "type=gha,scope=platform", "--cache-to", "type=gha,scope=platform,mode=max"]);
   assert.deepEqual(buildxCacheArgs("type=gha,scope=x", "platform"), ["--cache-from", "type=gha,scope=x", "--cache-to", "type=gha,scope=x,mode=max"]);
   assert.deepEqual(buildxCacheArgs("type=registry,ref=r/c", "platform"), ["--cache-from", "type=registry,ref=r/c", "--cache-to", "type=registry,ref=r/c,mode=max"]);
+});
+
+test("the runner secret reaches the AWS CLI through a private file that is removed again, also on failure", async () => {
+  const config = {
+    outputs: { runner_secret_arn: "arn:test", aws_region: "us-east-2" },
+    runnerSecret: "new-s3cret",
+    previousRunnerSecret: "old-s3cret",
+  };
+  for (const fails of [false, true]) {
+    let file;
+    const exec = async (command, args) => {
+      assert.doesNotMatch([command, ...args].join(" "), /s3cret/);
+      file = args[args.indexOf("--secret-string") + 1].replace(/^file:\/\//, "");
+      assert.equal((await stat(file)).mode & 0o777, 0o600);
+      assert.deepEqual(JSON.parse(await readFile(file, "utf8")), {
+        runnerSharedSecret: "new-s3cret",
+        previousRunnerSharedSecret: "old-s3cret",
+      });
+      if (fails) throw new Error("aws failed");
+    };
+    if (fails) await assert.rejects(putRunnerSecret(config, exec), /aws failed/);
+    else await putRunnerSecret(config, exec);
+    await assert.rejects(access(file), { code: "ENOENT" });
+  }
 });

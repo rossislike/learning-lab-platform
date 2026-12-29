@@ -143,6 +143,33 @@ data "aws_iam_policy_document" "deploy" {
     actions   = ["elasticloadbalancing:DescribeLoadBalancers"]
     resources = ["*"]
   }
+
+  dynamic "statement" {
+    for_each = length(var.lambda_function_arns) > 0 ? [1] : []
+    content {
+      sid       = "UpdateControlPlaneLambdas"
+      actions   = ["lambda:UpdateFunctionCode", "lambda:GetFunctionConfiguration"]
+      resources = var.lambda_function_arns
+    }
+  }
+
+  dynamic "statement" {
+    for_each = var.admin_lambda_arn != null ? [var.admin_lambda_arn] : []
+    content {
+      sid       = "InvokeAdminLambda"
+      actions   = ["lambda:InvokeFunction"]
+      resources = [statement.value]
+    }
+  }
+
+  dynamic "statement" {
+    for_each = var.runner_secret_arn != null ? [var.runner_secret_arn] : []
+    content {
+      sid       = "UpdateRunnerSecret"
+      actions   = ["secretsmanager:PutSecretValue"]
+      resources = [statement.value]
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "deploy" {

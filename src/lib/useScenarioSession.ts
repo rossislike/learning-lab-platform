@@ -9,9 +9,8 @@
 // "Start a new session" after a stop, error or expiry.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useMutation, useQuery } from "convex/react";
-import { api } from "../../convex/_generated/api";
-import type { Doc, Id } from "../../convex/_generated/dataModel";
+import { api, useControlPlaneMutation, useControlPlaneQuery } from "./controlPlaneApi";
+import type { LabRecord, PublicSession } from "../../control-plane/domain/types";
 import { deriveSessionView, errorMessage, type RequestError } from "./sessionState";
 import {
   bootstrapEndpoint,
@@ -26,8 +25,8 @@ import {
 } from "./gateway";
 import { workspaceEndpoints } from "./workspaceEndpoints";
 
-export type Lab = Doc<"labs">;
-export type Session = Doc<"sessions">;
+export type Lab = LabRecord;
+export type Session = PublicSession;
 
 export type AccessState = "none" | "bootstrapping" | "granted" | "failed";
 
@@ -36,7 +35,7 @@ export type StepFeedback = { stepIndex: number; result: VerifyResult; note?: str
 export type BusyAction = "verify" | "move" | "stop" | null;
 
 type Access = {
-  sessionId: Id<"sessions"> | null;
+  sessionId: string | null;
   state: AccessState;
   error?: string;
   /** The workspace is reachable but the preview host could not be authorized. */
@@ -60,16 +59,16 @@ function isSettled(summary: AgentSummary | null) {
 }
 
 export function useScenarioSession(lab: Lab | null | undefined, learnerLabel: string) {
-  const sessions = useQuery(api.sessions.list);
-  const requestSession = useMutation(api.sessions.request);
-  const stopSession = useMutation(api.sessions.stop);
-  const issueBootstrap = useMutation(api.workspaceAccess.issueBootstrap);
-  const setCurrentStep = useMutation(api.steps.setCurrentStep);
+  const sessions = useControlPlaneQuery(api.sessions.list, {});
+  const requestSession = useControlPlaneMutation(api.sessions.request);
+  const stopSession = useControlPlaneMutation(api.sessions.stop);
+  const issueBootstrap = useControlPlaneMutation(api.workspaceAccess.issueBootstrap);
+  const setCurrentStep = useControlPlaneMutation(api.steps.setCurrentStep);
 
   // --- 1. Which session, and requesting one -------------------------------
   const [requested, setRequested] = useState(false);
   const [inFlight, setInFlight] = useState(false);
-  const [pendingId, setPendingId] = useState<Id<"sessions"> | null>(null);
+  const [pendingId, setPendingId] = useState<string | null>(null);
   const [requestError, setRequestError] = useState<RequestError | null>(null);
   // Synchronous once-per-open guard (StrictMode runs effects twice).
   const requestGuard = useRef(false);
@@ -80,8 +79,8 @@ export function useScenarioSession(lab: Lab | null | undefined, learnerLabel: st
     () => deriveSessionView({ sessions, labId, available, requested, inFlight, pendingId, requestError }),
     [sessions, labId, available, requested, inFlight, pendingId, requestError]
   );
-  const latestIdRef = useRef<Id<"sessions"> | null>(null);
-  const liveIdRef = useRef<Id<"sessions"> | null>(null);
+  const latestIdRef = useRef<string | null>(null);
+  const liveIdRef = useRef<string | null>(null);
   const live = view.live;
   const liveId = live?._id ?? null;
   useEffect(() => {
@@ -110,9 +109,9 @@ export function useScenarioSession(lab: Lab | null | undefined, learnerLabel: st
     void startRequest();
   }, [view.shouldRequest, startRequest]);
 
-  const blockingLab = useQuery(api.labs.get, view.blocking ? { labId: view.blocking.labId } : "skip");
+  const blockingLab = useControlPlaneQuery(api.labs.get, view.blocking ? { labId: view.blocking.labId } : "skip");
   const latestId = view.latest?._id ?? null;
-  const steps = useQuery(api.steps.listForSession, latestId ? { sessionId: latestId } : "skip");
+  const steps = useControlPlaneQuery(api.steps.listForSession, latestId ? { sessionId: latestId } : "skip");
 
   // --- 2. Gateway access for the live session -----------------------------
   // Probe the workspace (/ready) and preview hosts; on 401/403 issue codes
@@ -122,7 +121,7 @@ export function useScenarioSession(lab: Lab | null | undefined, learnerLabel: st
   const workspaceUrl = view.usable ? live?.workspaceUrl ?? null : null;
   const previewUrl = view.usable ? live?.previewUrl ?? null : null;
   const [access, setAccess] = useState<Access>({ sessionId: null, state: "none" });
-  const bootstrapFor = useRef<Id<"sessions"> | null>(null);
+  const bootstrapFor = useRef<string | null>(null);
   useEffect(() => {
     if (!liveId || !workspaceUrl) return;
     if (access.sessionId === liveId && access.state !== "none") return;
@@ -189,7 +188,7 @@ export function useScenarioSession(lab: Lab | null | undefined, learnerLabel: st
   // --- 3. Agent readiness --------------------------------------------------
   // Fast polling until setup and preview settle, then a slow heartbeat that
   // notices a crashed preview or a revoked cookie.
-  const [agentState, setAgent] = useState<{ sessionId: Id<"sessions">; summary: AgentSummary } | null>(null);
+  const [agentState, setAgent] = useState<{ sessionId: string; summary: AgentSummary } | null>(null);
   useEffect(() => {
     if (!liveId || !workspaceUrl || !granted) return;
     let stopped = false;
@@ -221,7 +220,7 @@ export function useScenarioSession(lab: Lab | null | undefined, learnerLabel: st
   // --- 4. Steps, verify, stop ---------------------------------------------
   const currentStep = steps?.currentStep ?? view.latest?.currentStep ?? 0;
   const stepCount = lab?.steps?.length ?? 0;
-  const [feedbackState, setFeedback] = useState<(StepFeedback & { sessionId: Id<"sessions"> }) | null>(null);
+  const [feedbackState, setFeedback] = useState<(StepFeedback & { sessionId: string }) | null>(null);
   const [busy, setBusy] = useState<BusyAction>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 

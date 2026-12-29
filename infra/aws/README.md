@@ -14,7 +14,8 @@ in the account, and [Bringing it back](#bringing-it-back) is the way back.
 | [`account-security`](account-security/README.md) | destroyed 2026-11-23 | CloudTrail, GuardDuty, account-level metric filters and the matching CloudWatch alarms (`enable_learning_lab_alarms=true` since Phase 6). |
 | `modules/github-deploy` | written (Phase 6) | GitHub Actions deploy role for dev: ECR push, read-only Terraform state, bundle/frontend buckets, CloudFront invalidation, the `*.dev` Route 53 record, `eks:DescribeCluster` (+ a cluster-admin access entry from the dev root). Trusts only the `dev` GitHub environment (OIDC subject `…:environment:dev`; its deployment-branch rule must allow `main` only) via the account-level OIDC provider. |
 | `modules/eks-platform` | written (Phase 5) | VPC (2 AZ, NAT per AZ, S3 gateway endpoint), EKS Auto Mode cluster (Kubernetes 1.34, standard support only, `general-purpose` + `system` pools, control-plane logs; outputs the service CIDR for the sessions DNS egress rule), ECR repositories, ACM wildcard certificates (`us-east-2` for the ALB, `us-east-1` for CloudFront) validated in Route 53, scenario-bundle bucket, EKS Pod Identity role for the dispatcher (`s3:GetObject` on `scenarios/*/bundles/sha256/*` only), S3 + CloudFront (OAC) frontend with `app.<env>.<domain>` alias records. |
-| `environments/dev` | destroyed 2026-10-30 | The single hosted root. State key `learning-lab-platform/dev/terraform.tfstate`. Deletion protection off. `npm run infra:dev:init|plan|apply|destroy` (`create_dns_zone` needs a targeted zone apply first; run `npm run deploy:dev -- teardown` before destroy); runbook in [`docs/dev-environment.md`](../../docs/dev-environment.md). Commit its `.terraform.lock.hcl` after the first init. |
+| [`modules/control-plane`](modules/control-plane/README.md) | written (ADR 0008), not applied yet | Cognito user pool, DynamoDB table, API Gateway HTTP API, the control-plane Lambdas, AppSync Events, EventBridge Scheduler and the Secrets Manager container for the runner secret. Tested offline with `npm run infra:test`. |
+| `environments/dev` | destroyed 2026-10-30 | The single hosted root. State key `learning-lab-platform/dev/terraform.tfstate`. Deletion protection off: destroying it also deletes the Cognito accounts and all progress in DynamoDB ([why one root](../../docs/decisions/0008-aws-serverless-control-plane-and-cognito.md#trade-offs--mitigations)). `npm run infra:dev:init|plan|apply|destroy` (`create_dns_zone` needs a targeted zone apply first; run `npm run deploy:dev -- teardown` before destroy); runbook in [`docs/dev-environment.md`](../../docs/dev-environment.md). Commit its `.terraform.lock.hcl` after the first init. |
 
 Kubernetes manifests are not Terraform: the dispatcher, gateway, namespaces,
 RBAC, quotas, and network policies ship as a Helm chart in
@@ -25,6 +26,7 @@ Note: the bootstrap `environment` variable still carries the old
 
 ```bash
 npm run infra:fmt
+npm run infra:test            # modules/control-plane with mock providers (terraform init -backend=false there first)
 npm run infra:validate        # each root must be `terraform init`ed first (dev: npm run infra:dev:init)
 ```
 
@@ -59,11 +61,11 @@ Not removed by any of this:
 - The three KMS keys (CloudTrail, security alerts, Terraform state), until
   their 30-day deletion window ends.
 - The pre-existing `rumo-claims-trail`, which this repository never managed.
-- GitHub: the secrets `CONVEX_DEPLOY_KEY` and `RUNNER_SHARED_SECRET` and the
-  `dev` environment. Delete or rotate the secrets if the project is not
-  coming back.
-- Everything else outside AWS: the Convex deployment, the Clerk instance and
-  its DNS records under the parent domain.
+- GitHub: the secret `RUNNER_SHARED_SECRET` and the `dev` environment, and
+  `CONVEX_DEPLOY_KEY`, which nothing uses since ADR 0008. Delete the unused
+  key; delete or rotate the other if the project is not coming back.
+- What the control plane used before ADR 0008: the Convex deployment, the
+  Clerk instance and its DNS records under the parent domain.
 
 ## Bringing it back
 
@@ -86,10 +88,10 @@ a key that no longer exist.
 4. Apply `account-security`, importing the GitHub OIDC provider first if it
    is still in the account ([Usage](account-security/README.md#usage)).
 5. Apply and deploy `dev` ([runbook](../../docs/dev-environment.md)).
-6. Set the repository variables again
-   ([list](../../docs/dev-environment.md#ci-main-deploys-to-dev)), with
-   `AWS_DEPLOY_ROLE_ARN` taken from the new `github_deploy_role_arn` output.
-   None was set as of 2026-11-23, and CI only deploys once that one is back.
+6. Set the repository variable `AWS_DEPLOY_ROLE_ARN`
+   ([GitHub setup](../../docs/dev-environment.md#ci-main-deploys-to-dev)) to the
+   new `github_deploy_role_arn` output. It was not set as of 2026-11-23, and CI
+   only deploys once it is back.
 
 The staging and production roots, the ECS/Fargate module, the egress proxy,
 and the disposable validation root were removed on 2026-10-22 (git history up to

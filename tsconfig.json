@@ -17,6 +17,6 @@
     "allowImportingTsExtensions": true,
     "jsx": "react-jsx"
   },
-  "include": ["src", "convex"],
+  "include": ["src", "control-plane"],
   "references": [{ "path": "./tsconfig.node.json" }]
 }

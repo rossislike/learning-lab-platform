@@ -8,16 +8,19 @@
 > ([Bringing it back](../infra/aws/README.md#bringing-it-back)).
 
 `dev` is the one hosted environment (ADR 0007): EKS Auto Mode in account
-`442359104502`, region `us-east-2`, the frontend on S3 + CloudFront, Convex
-`prod:upbeat-crab-254`, and the Clerk development instance (required).
+`442359104502`, region `us-east-2`, the frontend on S3 + CloudFront, and the
+serverless control plane with Cognito sign-in
+([ADR 0008](decisions/0008-aws-serverless-control-plane-and-cognito.md)).
 
 | | value |
 |---|---|
 | App | `https://app.dev.learning-lab-platform.rumothy.com` (CloudFront) |
 | Session endpoints | `ws-<route>.dev.learning-lab-platform.rumothy.com`, `pv-<route>.…` (ALB → gateway) |
+| Control plane | API Gateway `learning-lab-dev-control-plane` → Lambda → DynamoDB (`terraform output api_url`) |
+| Sign-in | Cognito Managed Login (`terraform output cognito_domain`), required |
 | Cluster | `learning-lab-dev` (Auto Mode: `general-purpose` + `system` node pools) |
-| Scenario bundles | `s3://learning-lab-dev-bundles-<account>-us-east-2/scenarios/<slug>/bundles/sha256/<digest>.tar`, approved in Convex |
-| Terraform | `infra/aws/environments/dev` → `modules/eks-platform`; state key `learning-lab-platform/dev/terraform.tfstate` |
+| Scenario bundles | `s3://learning-lab-dev-bundles-<account>-us-east-2/scenarios/<slug>/bundles/sha256/<digest>.tar`, approved in the control plane |
+| Terraform | `infra/aws/environments/dev` → `modules/eks-platform`, `modules/control-plane`, `modules/github-deploy`; state key `learning-lab-platform/dev/terraform.tfstate` |
 
 The app and the session hosts share the site `rumothy.com`, so the gateway's
 `SameSite=Lax` `__Host-llp` cookie is sent from the app to the endpoint hosts
@@ -38,7 +41,7 @@ idle connections for an hour (WebSocket terminals).
      ```bash
      npm run infra:dev:init
      npm run infra:dev:plan
-     npm run infra:dev:apply      # ~15 min: VPC, EKS, ECR, ACM, Route 53, S3, CloudFront
+     npm run infra:dev:apply      # ~15 min: VPC, EKS, ECR, ACM, Route 53, S3, CloudFront, control plane
      ```
 
    - **New zone** (`create_dns_zone = true`): a full apply would wait on
@@ -76,54 +79,23 @@ idle connections for an hour (WebSocket terminals).
      -platform=linux_amd64 -platform=darwin_arm64
    ```
 
-2. **Convex.** The dev deployment is the project's `prod` deployment
-   (`upbeat-crab-254`). Pin it: create a **production deploy key** for it in
-   the Convex dashboard (Settings → Deploy keys) and put it in `.env.dev` as
-   `CONVEX_DEPLOY_KEY`. Every Convex CLI call the deploy scripts make then
-   targets exactly that deployment (and needs no `npx convex login`).
-   Without a key the CLI's `--prod` flag resolves to the prod deployment of
-   whatever project `.env.local`'s `CONVEX_DEPLOYMENT` names, so a stale
-   `.env.local` would deploy elsewhere; `deploy:dev convex` refuses a target
-   whose `HOSTED_ENVIRONMENT` is set to anything but `dev` and checks it reads
-   `dev` after the deploy, but the key is the real pin.
-
-   Before the first deploy, clear rows left by the retired ECS plan
-   (`scenarioArtifactApprovals`, `sessions`, `runnerHeartbeats` with
-   `environment: staging` or `runner: aws-ecs-fargate`; every pre-Phase-1
-   `hostedScenario`/`runtime` value) from the dashboard — the schema no
-   longer accepts them. Then set the values the deploy script does not
-   (with the deploy key exported, drop `--prod`):
-
-   ```bash
-   npx convex env set CLERK_JWT_ISSUER_DOMAIN https://amazed-adder-35.clerk.accounts.dev --prod
-   npx convex env set MAX_ACTIVE_SESSIONS 20 --prod
-   ```
-
-   `deploy:dev convex` sets `HOSTED_ENVIRONMENT=dev` and
-   `RUNNER_SHARED_SECRET` (from `.env.dev`) itself. The Convex CLI only
-   accepts the secret on its command line, so it is briefly visible in the
-   local process list; the script redacts it from its own error output.
-   `ALLOW_UNAUTHENTICATED_LOCAL_MODE` must stay unset on dev.
+2. **Control plane.** Terraform creates it with a placeholder Lambda package
+   that answers 503; `deploy:dev control-plane` uploads the code and writes the
+   runner secret to Secrets Manager. `max_active_sessions` in the dev root and
+   `sessions.maxPods` in `values-dev.yaml` are the same limit (20): change both.
+   `HOSTED_ENVIRONMENT=dev` and `ALLOW_UNAUTHENTICATED_LOCAL_MODE=false` are set
+   by Terraform.
 
 3. **`.env.dev`** (ignored) for the deploy scripts:
 
    ```text
-   VITE_CONVEX_URL=https://upbeat-crab-254.convex.cloud
-   VITE_CLERK_PUBLISHABLE_KEY=pk_test_…
    RUNNER_SHARED_SECRET=<long random value>
-   CONVEX_DEPLOY_KEY=prod:upbeat-crab-254|…
    ```
 
-   Only the steps that use a value require it: `chart` and `convex` need
-   the Convex URL and runner secret, `frontend` the URL and Clerk key;
-   `images`, `dns`, `status` and `teardown` need only Terraform outputs.
+   Only `control-plane` and `chart` (and so `all`) need it; everything else
+   comes from Terraform outputs.
 
-4. **Clerk.** If your Clerk development instance restricts origins or
-   redirect URLs, add `https://app.dev.learning-lab-platform.rumothy.com`
-   (Clerk dashboard → Domains / Paths; development instances accept any
-   `localhost` origin already).
-
-5. **Docker buildx.** The images are pushed for `linux/amd64` and
+4. **Docker buildx.** The images are pushed for `linux/amd64` and
    `linux/arm64`, which needs a `docker-container` builder and, for the
    non-native platform, QEMU emulation (Docker Desktop ships it):
 
@@ -142,33 +114,29 @@ idle connections for an hour (WebSocket terminals).
 ## Operators
 
 `/admin` (sessions of every learner, Stop, Seed scenarios) is for operators.
-The role is a field on the `users` row and is granted from the CLI after the
-person has signed in once:
+The role is a field on the `User` item and is granted from the CLI, through the
+IAM-only admin Lambda, after the person has signed in once:
 
 ```bash
-# The deploy key from .env.dev pins the target; `--prod` would pick the prod
-# deployment of whatever project .env.local points at (not upbeat-crab-254).
-export CONVEX_DEPLOY_KEY="$(grep '^CONVEX_DEPLOY_KEY=' .env.dev | cut -d= -f2- | tr -d "'\"")"
-npx convex env get HOSTED_ENVIRONMENT                # sanity: dev
-npx convex run users:grantOperator '{"email":"you@example.com"}'
-npx convex run users:grantOperator '{"email":"you@example.com","revoke":true}'
+npm run operator:grant -- --email you@example.com
+npm run operator:grant -- --email you@example.com --revoke
 ```
 
-If more than one account carries the email the mutation
-refuses; pass `{"clerkSubject":"user_…"}` (Clerk dashboard → Users → user ID)
-instead. Operators can see and stop every session and read its events; they
-get no workspace or step access to another learner's session.
+If more than one account carries the email the command refuses; pass
+`--subject <cognito-sub>` instead. Operators can see and stop every session and
+read its events; they get no workspace or step access to another learner's
+session.
 
 Locally with auth disabled everyone is an operator. Learner queries
-(`sessions.list`, `progress.list`) are owner-indexed; `sessions.listAll` and
+(`sessions.list`, `progress.completedLabs`) are owner-indexed; `sessions.listAll` and
 `labs.seedScenarios` require the role.
 
 ## Deploying
 
 ```bash
-npm run deploy:dev                # images → convex → chart → dns → scenarios → frontend
+npm run deploy:dev                # images → control-plane → chart → dns → scenarios → frontend
 npm run deploy:dev -- images      # multi-arch build + push to ECR, digests recorded in build/dev-images.json
-npm run deploy:dev -- convex      # HOSTED_ENVIRONMENT + RUNNER_SHARED_SECRET, convex deploy --yes, labs:seedCatalogInternal
+npm run deploy:dev -- control-plane  # runner secret → Secrets Manager, Lambda bundles, seed the catalog
 npm run deploy:dev -- chart       # network-policy switch, then helm upgrade with values-dev.yaml + Terraform outputs
 npm run deploy:dev -- dns         # *.dev.<domain> CNAME → the Ingress ALB (after the first chart install)
 npm run deploy:dev -- scenarios   # bundles → S3 by digest → scenarioArtifacts:approve
@@ -179,11 +147,15 @@ npm run deploy:dev -- teardown    # before infra:dev:destroy (see Operating)
 
 Every step reads `terraform output -json` from the dev root, so nothing
 environment-specific is written into the repository. `main` deploys to dev
-(CI, below); there is no promotion pipeline. Convex goes first in
-`all` so the deployment already holds the runner secret the new pods use and
-accepts what the new dispatcher sends. Roll back in the reverse order (`chart`,
-then `convex`): Convex refuses arguments it does not know, so a dispatcher
-newer than its Convex cannot start sessions.
+(CI, below); there is no promotion pipeline. `control-plane` goes before
+`chart` in `all` so the API already knows the runner secret and the calls of the
+new pods. Roll back in the reverse order (`chart`, then `control-plane`).
+
+**Rotating the runner secret:** set `RUNNER_SHARED_SECRET` to the new value and
+`PREVIOUS_RUNNER_SHARED_SECRET` to the old one, and run `control-plane`. The API
+accepts both, but caches the secret for 5 minutes: wait that long before
+`chart`, which gives the new value to the dispatcher and the gateway. Then unset
+`PREVIOUS_RUNNER_SHARED_SECRET` and run `control-plane` again.
 
 Image tags are the commit SHA (`IMAGE_TAG` overrides it; CI sets it to the
 commit); a dirty working tree gets `<sha>-dirty-<unix time>` so a tag never
@@ -194,13 +166,14 @@ clean `HEAD` commit, in ECR. ECR keeps the 10 newest tagged images per repositor
 and expires untagged ones after 7 days (the per-platform children of a
 multi-arch image are untagged but protected while their index exists).
 
-The chart gets `convexUrl` and `runnerSecret` from a temporary `0600`
-values file under `build/` (deleted afterwards), never `--set`. The
+The chart gets `controlPlaneUrl` and `runnerSecret`, and the AWS CLI the runner
+secret, from a temporary `0600` file under `build/` (deleted afterwards), never
+from the command line, which every local process can read. The
 dispatcher and gateway pods carry a checksum of both, so a changed secret
 rolls them.
 
-The frontend build sets `VITE_CONVEX_URL`, `VITE_AUTH_MODE=configured`,
-`VITE_CLERK_PUBLISHABLE_KEY` and `VITE_PRODUCT_SURFACE=dev` explicitly;
+The frontend build sets `VITE_API_URL`, `VITE_AUTH_MODE=configured`,
+`VITE_PRODUCT_SURFACE=dev` and the Cognito and AppSync values explicitly;
 those win over `.env`/`.env.local`, but any other `VITE_` value in those
 files still reaches the build, so keep local-only switches out of them or
 unset them before deploying. Hashed files under `assets/` are uploaded with
@@ -227,7 +200,7 @@ on the first deploy. Session pods never hold AWS credentials. The dispatcher's r
 logged and retried on the next tick until the startup timeout, rather than
 failing the session at once. In s3 mode the pod is shaped by the runtime
 contract approved with the bundle (`hostedScenario.runtime`), not by the
-live `labs` row.
+live `Lab` item.
 
 `sessions.request` itself rejects a scenario with no active approval for
 `dev` ("Hosted scenario artifact is not approved for this environment"),
@@ -251,13 +224,15 @@ is only reclaimed after the pod ends; `activeDeadlineSeconds` bounds that).
   applied by `deploy:dev chart` with `kubectl apply --server-side`, not by
   the chart: Auto Mode may already have that ConfigMap and Helm refuses to
   adopt objects it did not create.
-- Convex environment variables and Clerk settings are set by hand (above).
+- The Lambda code and the value of the runner secret (`deploy:dev
+  control-plane`), so neither is in the Terraform state.
 
 ## CI: main deploys to dev
 
 `.github/workflows/ci.yml` runs on every pull request and push: lint, types,
-unit tests, catalog check, a production frontend build, Terraform
-`fmt`/`validate` for every root, `helm lint`/`template`, and the session-image
+unit tests, the Lambda bundles, catalog check, a production frontend build,
+Terraform `fmt`/`validate` for every root, the `modules/control-plane` tests,
+`helm lint`/`template`, and the session-image
 integration test (the image is built on the runner and the agent is driven
 over Docker). On `main`, when all of that passes, `deploy-dev.yml` runs
 `npm run deploy:dev` with AWS access through the GitHub OIDC role
@@ -269,9 +244,7 @@ commit SHA, with the BuildKit layer cache in the GitHub Actions cache.
   is set. It is deleted while dev is torn down, and a "deploy to dev" job
   shown as skipped on a green `main` run means it is unset. It has to be a
   repository-level variable: one set on the `dev` environment does not count.
-- Pull-request runs hold no secrets: no Convex deploy key, no AWS role.
-  `convex/_generated` is committed for that reason (`convex codegen` needs a
-  deployment); `npx convex dev` keeps it current locally — commit its changes.
+- Pull-request runs hold no secrets and no AWS role.
 - Pushes to `main` that only touch `docs/**`, top-level `*.md` or
   `infra/**/*.md` skip CI and the deploy (every deploy rebuilds the images,
   which rolls the gateway and drops open terminals). Scenario Markdown is
@@ -294,16 +267,13 @@ repository level, and an environment named `dev`):
 | kind | name | value |
 |---|---|---|
 | variable | `AWS_DEPLOY_ROLE_ARN` | `terraform output github_deploy_role_arn` |
+| secret | `RUNNER_SHARED_SECRET` | same value as `.env.dev` |
+| secret | `PREVIOUS_RUNNER_SHARED_SECRET` | only during a rotation |
 
 Before the apply, set `github_sub_claim_prefix` in `dev.tfvars` to what
 `gh api repos/<owner>/<repo>/actions/oidc/customization/sub` reports as
 `sub_claim_prefix` (GitHub's immutable subjects qualify the owner and
 repository with their ids; the trust policy accepts both forms).
-
-| variable | `VITE_CONVEX_URL` | `https://upbeat-crab-254.convex.cloud` |
-| variable | `VITE_CLERK_PUBLISHABLE_KEY` | the `amazed-adder-35` publishable key |
-| secret | `RUNNER_SHARED_SECRET` | same value as `.env.dev` |
-| secret | `CONVEX_DEPLOY_KEY` | a production deploy key for `upbeat-crab-254` |
 
 **Required:** in the `dev` environment set *Deployment branches and tags* to
 **Selected branches → `main`**. The AWS role trusts only the `dev`
@@ -312,7 +282,7 @@ names an environment never gets the branch subject), so this rule is the
 only thing that stops another branch from deploying.
 
 `deploy-dev.yml` can also be run by hand (*Run workflow*) with one
-subcommand (`all`, `convex`, `chart`, `dns`, `scenarios`, `frontend`,
+subcommand (`all`, `control-plane`, `chart`, `dns`, `scenarios`, `frontend`,
 `status`); the environment rule above applies to those runs too, but the
 `AWS_DEPLOY_ROLE_ARN` check does not. `chart` on
 its own deploys the images CI pushed for that commit. Infrastructure changes
@@ -349,11 +319,12 @@ controller manages, and denied-API-call alarms while the CI role is new.
 ## TTL safety nets
 
 The dispatcher expires sessions and deletes pods as part of its tick. Two
-independent backstops cover the dispatcher being down: a Convex cron
-(`convex/crons.ts` → `sessions.sweep`, every 5 min) expires sessions past
+independent backstops cover the dispatcher being down: an EventBridge schedule
+(the `sweep` Lambda → `sessions.sweep`, every 5 min; failed runs go to the
+`learning-lab-dev-sweep-dlq` queue) expires sessions past
 their TTL and errors sessions stuck in `requested`/`starting` while no
 heartbeat has arrived, and the in-cluster `llp-reaper` CronJob
-(`runner/dispatcher/reaper.mjs`, every 5 min, no Convex access; its own
+(`runner/dispatcher/reaper.mjs`, every 5 min, no control-plane access; its own
 `llp-reaper` Role can only get/list/delete pods in `sessions`) deletes pods
 past their `learning-lab/expires-at` annotation or left in Failed/Succeeded.
 Past-TTL sessions are found per live status (never through a global expiry
@@ -380,7 +351,9 @@ jobs -l app.kubernetes.io/name=llp-reaper` lists the reaper runs.
   so the ALB deregisters it before it stops. Its HTTP keep-alive timeout
   (3605 s) is longer than the ALB idle timeout (3600 s) so the ALB never
   reuses a connection the gateway closed.
-- Control-plane logs: CloudWatch `/aws/eks/learning-lab-dev/cluster` (api, audit, authenticator; 14 days).
+- Control-plane application logs: CloudWatch `/aws/lambda/learning-lab-dev-control-plane-{api,sweep,stream-publisher,admin}`. A 500 answers only a `requestId`; the log line with that id has the error.
+- Two queues should stay empty: `learning-lab-dev-sweep-dlq` and `learning-lab-dev-stream-publisher-dlq` (realtime updates that could not be published; the UI polls anyway).
+- EKS control-plane logs: CloudWatch `/aws/eks/learning-lab-dev/cluster` (api, audit, authenticator; 14 days).
 - Tear down in this order (the Ingress-created ALB and its security groups
   block the VPC, subnet and certificate deletes, and the zone cannot be
   deleted while the `*.dev` CNAME is in it):
@@ -389,6 +362,10 @@ jobs -l app.kubernetes.io/name=llp-reaper` lists the reaper runs.
   npm run deploy:dev -- teardown    # helm uninstall → wait for the Ingress and ALB to go → delete the *.dev CNAME
   npm run infra:dev:destroy         # buckets and ECR repositories are force_destroy; nothing has deletion protection
   ```
+
+  The control plane is in the same root, so this also deletes the Cognito
+  accounts and every session and progress record in DynamoDB
+  ([ADR 0008](decisions/0008-aws-serverless-control-plane-and-cognito.md#trade-offs--mitigations)).
 
   This leaves `account-security` (CloudTrail, alarms, alert emails) and the
   state backend running, and CI still deploying on the next push to `main`.

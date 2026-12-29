@@ -5,9 +5,9 @@ let shuttingDown = false;
 
 const commands = [
   {
-    name: "convex",
-    command: "npx",
-    args: ["convex", "dev"],
+    name: "control-plane",
+    command: "npm",
+    args: ["run", "control-plane:dev"],
   },
   {
     name: "dashboard",
@@ -24,7 +24,7 @@ const commands = [
           name: "cluster",
           command: "node",
           args: ["scripts/cluster.mjs", "up"],
-          delayMs: Number(process.env.CLUSTER_START_DELAY_MS ?? 8000),
+          delayMs: Number(process.env.CLUSTER_START_DELAY_MS ?? 4000),
           oneShot: true,
         },
       ]),
@@ -66,13 +66,10 @@ function startProcess(entry) {
   child.stderr.on("data", (chunk) => log(entry.name, chunk, process.stderr));
   child.on("exit", (code, signal) => {
     if (entry.oneShot) {
-      // A one-shot step (the kind cluster) must not take Convex and the
-      // dashboard down with it: report, and leave the long-running
-      // processes alone so the developer can fix it and re-run it by hand.
       if (code === 0) console.log(`[supervisor] ${entry.name} finished`);
       else if (!shuttingDown) {
         console.error(
-          `[supervisor] ${entry.name} exited with ${signal ?? `code ${code}`}; Convex and the dashboard keep running. Fix it and re-run: npm run cluster:up`
+          `[supervisor] ${entry.name} exited with ${signal ?? `code ${code}`}; control-plane and dashboard keep running. Fix it and re-run: npm run cluster:up`
         );
       }
       return;
@@ -98,8 +95,8 @@ for (const entry of commands) {
 
 console.log(
   process.env.SKIP_CLUSTER
-    ? "[supervisor] started Convex and the dashboard (SKIP_CLUSTER set; sessions need npm run cluster:up)"
-    : "[supervisor] started Convex and the dashboard; the kind cluster (dispatcher + gateway) follows"
+    ? "[supervisor] started local control-plane and dashboard (SKIP_CLUSTER set; sessions need npm run cluster:up)"
+    : "[supervisor] started local control-plane and dashboard; the kind cluster (dispatcher + gateway) follows"
 );
 console.log("[supervisor] open the dashboard at http://app.lab.localhost:8080 (through the gateway) for workspace access");
 console.log("[supervisor] press Ctrl-C to stop all processes");

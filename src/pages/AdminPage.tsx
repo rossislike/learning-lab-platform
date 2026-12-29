@@ -1,11 +1,10 @@
 import { useState } from "react";
-import { useMutation, useQuery } from "convex/react";
-import { api } from "../../convex/_generated/api";
+import { api, useControlPlaneMutation, useControlPlaneQuery } from "../lib/controlPlaneApi";
 import { ACTIVE_STATUSES } from "../lib/format";
 import { useNow } from "../lib/useNow";
 
 export function AdminPage() {
-  const viewer = useQuery(api.users.viewer);
+  const viewer = useControlPlaneQuery(api.users.viewer, {});
   if (viewer === undefined) return <p className="muted">Loading…</p>;
   if (!viewer.operator) {
     return (
@@ -13,8 +12,8 @@ export function AdminPage() {
         <h1>Operators only</h1>
         <p>
           This page administers the deployment. Grant the role from the CLI:{" "}
-          <code>CONVEX_DEPLOY_KEY=… npx convex run users:grantOperator &apos;{"{"}&quot;email&quot;:&quot;you@example.com&quot;{"}"}&apos;</code>{" "}
-          (the deploy key pins the deployment; pass <code>clerkSubject</code> instead of <code>email</code> if several
+          <code>npm run operator:grant -- --email you@example.com</code>{" "}
+          (pass <code>--subject &lt;cognito-sub&gt;</code> instead of <code>--email</code> if several
           accounts share it — see <code>docs/user-accounts.md</code>).
         </p>
       </section>
@@ -24,11 +23,11 @@ export function AdminPage() {
 }
 
 function AdminDashboard() {
-  const sessions = useQuery(api.sessions.listAll);
-  const labs = useQuery(api.labs.list);
-  const heartbeat = useQuery(api.runners.latest, { runner: "kubernetes" });
-  const seed = useMutation(api.labs.seedScenarios);
-  const stop = useMutation(api.sessions.stop);
+  const sessions = useControlPlaneQuery(api.sessions.listAll, {});
+  const labs = useControlPlaneQuery(api.labs.list, {});
+  const heartbeat = useControlPlaneQuery(api.runners.latest, { runner: "kubernetes" });
+  const seed = useControlPlaneMutation(api.labs.seedScenarios);
+  const stop = useControlPlaneMutation(api.sessions.stop);
   const [message, setMessage] = useState<string | null>(null);
   const now = useNow(5_000);
 

@@ -1,13 +1,12 @@
 import { Link, useParams } from "react-router";
-import { useQuery } from "convex/react";
-import { api } from "../../convex/_generated/api";
+import { api, useControlPlaneQuery } from "../lib/controlPlaneApi";
 import { difficultyLabel } from "../lib/format";
 
 export function AreaPage() {
   const { area: areaSlug = "" } = useParams();
-  const area = useQuery(api.areas.getBySlug, { slug: areaSlug });
-  const labs = useQuery(api.labs.listByArea, { area: areaSlug });
-  const completedLabs = useQuery(api.progress.completedLabs);
+  const area = useControlPlaneQuery(api.areas.getBySlug, { slug: areaSlug });
+  const labs = useControlPlaneQuery(api.labs.listByArea, { area: areaSlug });
+  const completedLabs = useControlPlaneQuery(api.progress.completedLabs, {});
 
   if (area === undefined || labs === undefined) return <p className="muted">Loading…</p>;
   if (area === null) {

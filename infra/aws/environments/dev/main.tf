@@ -43,6 +43,18 @@ module "platform" {
   cluster_endpoint_public_access_cidrs = var.cluster_endpoint_public_access_cidrs
 }
 
+module "control_plane" {
+  source = "../../modules/control-plane"
+
+  name        = local.name
+  environment = "dev"
+  aws_region  = var.aws_region
+  app_url     = module.platform.app_url
+
+  # Same cap as sessions.maxPods in deploy/helm/learning-lab/values-dev.yaml.
+  max_active_sessions = 20
+}
+
 # CI: the GitHub Actions deploy role (push to main → npm run deploy:dev).
 module "github_deploy" {
   source = "../../modules/github-deploy"
@@ -59,6 +71,9 @@ module "github_deploy" {
   cloudfront_distribution_arn = module.platform.cloudfront_distribution_arn
   dns_zone_id                 = module.platform.dns_zone_id
   cluster_arn                 = module.platform.cluster_arn
+  lambda_function_arns        = module.control_plane.lambda_function_arns
+  admin_lambda_arn            = module.control_plane.admin_lambda_arn
+  runner_secret_arn           = module.control_plane.runner_secret_arn
 }
 
 # helm/kubectl from the workflow: cluster-admin on the dev cluster.

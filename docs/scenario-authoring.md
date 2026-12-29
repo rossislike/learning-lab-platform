@@ -147,7 +147,7 @@ reference (`docs/2026-10-22/4.png`).
 ## Commands
 
 ```bash
-npm run scenarios:import     # validate, write convex/scenarioSeedData.ts, build build/scenarios/*.tar
+npm run scenarios:import     # validate, write control-plane/domain/scenarioSeedData.ts, build build/scenarios/*.tar
 npm run scenarios:check      # validate and confirm the seed file is current (CI)
 npm run scenarios:smoke      # prove every verify fails → solve → passes (Docker if available)
 npm run scenarios:smoke -- --local --scenario first-commit   # on this machine, one scenario
@@ -155,7 +155,7 @@ npm run test:runner          # unit tests, including schema and bundle tests
 npm run agent:integration -- --scenario first-commit   # run a scenario in the real session-workspace image (Docker)
 ```
 
-The importer writes `convex/scenarioSeedData.ts`; commit it. The dashboard's
+The importer writes `control-plane/domain/scenarioSeedData.ts`; commit it. The dashboard's
 **Seed scenarios** button (`labs.seedScenarios`) upserts areas and scenarios
 from that file and archives scenarios that are no longer in it.
 

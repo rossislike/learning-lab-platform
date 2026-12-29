@@ -9,7 +9,7 @@ export default [
     ignores: [
       "dist",
       "build",
-      "convex/_generated",
+      "control-plane/adapters/events/appsyncChannelHandler.js",
       "scenarios/**/workspace/**",
       "scenarios/**/solution/**",
     ],
@@ -17,7 +17,7 @@ export default [
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
-    files: ["**/*.{ts,tsx}"],
+    files: ["src/**/*.{ts,tsx}"],
     languageOptions: {
       ecmaVersion: 2022,
       globals: globals.browser,
@@ -35,12 +35,20 @@ export default [
       ...reactHooks.configs.recommended.rules,
       "react-refresh/only-export-components": [
         "warn",
-        { allowConstantExport: true }
+        { allowConstantExport: true },
       ],
     },
   },
   {
+    files: ["control-plane/**/*.ts"],
+    languageOptions: {
+      ecmaVersion: 2022,
+      globals: globals.node,
+    },
+  },
+  {
     files: [
+      "control-plane/**/*.test.mjs",
       "scripts/**/*.mjs",
       "runner/**/*.mjs",
       "scenarios/**/*.mjs",

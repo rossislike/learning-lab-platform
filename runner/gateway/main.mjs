@@ -40,7 +40,10 @@ async function main() {
     devPage: process.env.GATEWAY_DEV_PAGE === "true",
     appUpstream: parseUpstream(process.env.GATEWAY_APP_UPSTREAM),
   }
-  const convex = createConvexHttp({ convexUrl: required("CONVEX_URL"), runnerSecret: required("RUNNER_SHARED_SECRET") })
+  const convex = createConvexHttp({
+    convexUrl: process.env.CONTROL_PLANE_URL || required("CONVEX_URL"),
+    runnerSecret: required("RUNNER_SHARED_SECRET"),
+  })
   delete process.env.RUNNER_SHARED_SECRET
   const gateway = createGateway({ convex, config, logger })
   const keepAliveTimeout = Number(process.env.GATEWAY_KEEPALIVE_TIMEOUT_MS ?? 65_000)

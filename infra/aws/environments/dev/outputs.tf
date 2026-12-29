@@ -66,3 +66,53 @@ output "github_deploy_role_arn" {
   description = "AWS_DEPLOY_ROLE_ARN repository variable for the GitHub Actions deploy workflow."
   value       = module.github_deploy.role_arn
 }
+
+output "api_url" {
+  description = "Base HTTPS URL of the serverless control-plane HTTP API."
+  value       = module.control_plane.api_url
+}
+
+output "cognito_user_pool_id" {
+  description = "Cognito User Pool ID for learner authentication."
+  value       = module.control_plane.cognito_user_pool_id
+}
+
+output "cognito_client_id" {
+  description = "Cognito public SPA app client ID."
+  value       = module.control_plane.cognito_client_id
+}
+
+output "cognito_domain" {
+  description = "Cognito Managed Login HTTPS domain."
+  value       = module.control_plane.cognito_domain
+}
+
+output "appsync_events_http_domain" {
+  description = "AppSync Events HTTP publish domain."
+  value       = module.control_plane.appsync_events_http_domain
+}
+
+output "appsync_events_realtime_domain" {
+  description = "AppSync Events WebSocket realtime domain."
+  value       = module.control_plane.appsync_events_realtime_domain
+}
+
+output "dynamodb_table_name" {
+  description = "Single-table DynamoDB control-plane table name."
+  value       = module.control_plane.dynamodb_table_name
+}
+
+output "runner_secret_arn" {
+  description = "Secrets Manager ARN storing RUNNER_SHARED_SECRET."
+  value       = module.control_plane.runner_secret_arn
+}
+
+output "admin_lambda_name" {
+  description = "IAM-only admin Lambda function name."
+  value       = module.control_plane.admin_lambda_name
+}
+
+output "lambda_function_names" {
+  description = "Map of control-plane Lambda keys to function names."
+  value       = module.control_plane.lambda_function_names
+}

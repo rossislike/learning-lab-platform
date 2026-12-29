@@ -14,5 +14,5 @@ nodeSelector:
 
 {{/* Rolls the pods that read the Secret when its contents change. */}}
 {{- define "learning-lab.secretChecksum" -}}
-{{ printf "%s\n%s" .Values.convexUrl .Values.runnerSecret | sha256sum | quote }}
+{{ printf "%s\n%s" (coalesce .Values.controlPlaneUrl .Values.convexUrl) .Values.runnerSecret | sha256sum | quote }}
 {{- end }}

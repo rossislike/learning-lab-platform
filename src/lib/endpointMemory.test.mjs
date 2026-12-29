@@ -120,7 +120,7 @@ test("a sign-out in another tab that overtakes the exchange does not lose the ho
   assert.deepEqual(tab.store.urls(), [], "the other tab forgot the host");
   exchange.open();
   await opening;
-  await tab.memory.setOwner(null); // Clerk tells this tab last
+  await tab.memory.setOwner(null); // this tab hears of it last
   assert.equal(tab.cookies.size, 0);
 });
 
@@ -170,4 +170,44 @@ test("corrupt storage is ignored; blocked or full storage falls back to this pag
     await memory.setOwner(null);
     assert.deepEqual(calls, ["https://ws-a"]);
   }
+});
+
+test("a page that nobody signed in on yet leaves the grants of other tabs alone", async () => {
+  const tab = page();
+  await tab.memory.setOwner("ada");
+  await tab.open("https://ws-a");
+  const reloaded = page({ store: tab.store, cookies: tab.cookies });
+  await reloaded.memory.resume();
+  assert.deepEqual(reloaded.calls, []);
+  await reloaded.memory.setOwner("ada");
+  assert.deepEqual(reloaded.calls, []);
+  assert.deepEqual([...tab.cookies], ["https://ws-a"]);
+});
+
+test("a sign-out that could not be confirmed is finished by the next page, whoever signs in", async () => {
+  for (const next of [undefined, "ada", "bob"]) {
+    const first = page({ up: () => false });
+    await first.memory.setOwner("ada");
+    await first.open("https://ws-a");
+    await first.memory.setOwner(null);
+    assert.equal(first.cookies.size, 1, "the gateway was unreachable");
+    const { memory, cookies, store } = page({ store: first.store, cookies: first.cookies });
+    if (next) await memory.setOwner(next);
+    else await memory.resume();
+    assert.equal(cookies.size, 0);
+    assert.deepEqual(store.urls(), []);
+  }
+});
+
+test("a host opened again after the sign-out is not revoked by the leftover of the old grant", async () => {
+  const first = page({ up: () => false });
+  await first.memory.setOwner("ada");
+  await first.open("https://ws-a");
+  await first.memory.setOwner(null);
+  const second = page({ store: first.store, cookies: first.cookies, up: () => false });
+  await second.memory.setOwner("ada");
+  await second.open("https://ws-a");
+  const third = page({ store: first.store, cookies: first.cookies });
+  await third.memory.resume();
+  assert.deepEqual(third.calls, []);
 });

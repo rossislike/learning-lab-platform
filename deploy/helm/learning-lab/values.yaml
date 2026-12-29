@@ -8,6 +8,7 @@ images:
 
 # Required (set with --set or a values file; stored in a Secret). Pods carry
 # a checksum of both, so changing either rolls the dispatcher and gateway.
+controlPlaneUrl: ""
 convexUrl: ""
 runnerSecret: ""
 

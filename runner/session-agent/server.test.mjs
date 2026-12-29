@@ -193,7 +193,7 @@ test("runScript enforces the scripts/ path contract and the timeout", async () =
 test("learner environment is an allowlist and never carries agent secrets", async () => {
   const secrets = {
     SESSION_TOKEN: "secret-token",
-    CONVEX_URL: "https://example.convex.cloud",
+    CONVEX_URL: "https://control-plane.example.test",
     CONVEX_DEPLOY_KEY: "prod:deploy-key",
     AWS_SECRET_ACCESS_KEY: "nope",
     npm_config__authToken: "npm-token",
@@ -246,15 +246,17 @@ test("workspace.cwd must live under an allowed root", async () => {
   }
 })
 
-test("reporter posts to the Convex HTTP API with the session token and tolerates failure", async () => {
+test("reporter posts to the control-plane HTTP API with the session token and tolerates failure", async () => {
   const requests = []
   const fetchImpl = async (url, init) => {
     requests.push({ url, body: JSON.parse(init.body) })
-    if (requests.length === 1) return { ok: false, status: 500, json: async () => ({ errorMessage: "boom" }) }
+    if (requests.length === 1) {
+      return { ok: false, status: 500, json: async () => ({ status: "error", errorMessage: "Internal server error" }) }
+    }
     return { ok: true, status: 200, json: async () => ({ status: "success", value: { completedSteps: 1 } }) }
   }
   const reporter = createReporter({
-    convexUrl: "https://example.convex.cloud",
+    convexUrl: "https://control-plane.example.test",
     sessionId: "s1",
     sessionToken: "tok",
     logger: quiet,
@@ -263,12 +265,17 @@ test("reporter posts to the Convex HTTP API with the session token and tolerates
   const result = await reporter.recordStepResult({ stepIndex: 1, passed: true, output: "" })
   assert.equal(result.reported, true)
   assert.equal(requests.length, 2, "retried once after a 5xx")
-  assert.equal(requests[0].url, "https://example.convex.cloud/api/mutation")
-  assert.deepEqual(requests[0].body.args, { sessionId: "s1", sessionToken: "tok", stepIndex: 1, passed: true, output: "" })
+  assert.equal(requests[0].url, "https://control-plane.example.test/api/mutation")
+  const { idempotencyKey, ...args } = requests[0].body.args
+  assert.deepEqual(args, { sessionId: "s1", sessionToken: "tok", stepIndex: 1, passed: true, output: "" })
+  assert.match(idempotencyKey, /^[0-9a-f-]{36}$/)
+  assert.equal(requests[1].body.args.idempotencyKey, idempotencyKey, "a retry is the same report")
+  await reporter.recordStepResult({ stepIndex: 1, passed: true, output: "" })
+  assert.notEqual(requests[2].body.args.idempotencyKey, idempotencyKey, "another check is another report")
   assert.equal(requests[0].body.path, "steps:recordStepResult")
 
   const failing = createReporter({
-    convexUrl: "https://example.convex.cloud",
+    convexUrl: "https://control-plane.example.test",
     sessionId: "s1",
     sessionToken: "tok",
     logger: quiet,
@@ -475,10 +482,27 @@ test("terminal ids are validated, capped at 8, and the dev page is off under the
   }
 })
 
-test("reporter aborts hung requests and does not retry Convex application errors", async () => {
+test("reporter retries a throttled request although its body says error, and gives up after three", async () => {
+  let calls = 0
+  const reporter = createReporter({
+    convexUrl: "https://control-plane.example.test",
+    sessionId: "s1",
+    sessionToken: "tok",
+    logger: quiet,
+    fetchImpl: async () => {
+      calls += 1
+      return { ok: false, status: 429, json: async () => ({ status: "error", errorMessage: "Too Many Requests" }) }
+    },
+  })
+  const result = await reporter.recordStepResult({ stepIndex: 1, passed: true })
+  assert.deepEqual(result, { reported: false, error: "Too Many Requests" })
+  assert.equal(calls, 3)
+})
+
+test("reporter aborts hung requests and does not retry application errors", async () => {
   let attempts = 0
   const hanging = createReporter({
-    convexUrl: "https://example.convex.cloud",
+    convexUrl: "https://control-plane.example.test",
     sessionId: "s1",
     sessionToken: "tok",
     logger: quiet,
@@ -499,7 +523,7 @@ test("reporter aborts hung requests and does not retry Convex application errors
 
   let calls = 0
   const appError = createReporter({
-    convexUrl: "https://example.convex.cloud",
+    convexUrl: "https://control-plane.example.test",
     sessionId: "s1",
     sessionToken: "tok",
     logger: quiet,

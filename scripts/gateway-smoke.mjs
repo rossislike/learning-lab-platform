@@ -43,7 +43,7 @@ const sleep = (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms)
 function learnerConvex(convexUrl) {
   const base = convexUrl.replace(/\/+$/, "");
   async function call(kind, path, args) {
-    const response = await fetch(`${base}/api/${kind}`, {
+    const response = await fetch(`${base}/api/v1/${kind}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ path, args, format: "json" }),
@@ -106,9 +106,11 @@ function terminalThroughGateway({ host, cookie, input, waitMs = 2000 }) {
 async function main(argv) {
   const options = parseArgs(argv);
   const envLocal = new URL("../.env.local", import.meta.url);
-  const convexUrl = process.env.CONVEX_URL ?? (await readEnvLocalValue("VITE_CONVEX_URL", envLocal));
-  if (!convexUrl) fail("CONVEX_URL or VITE_CONVEX_URL in .env.local is required");
-  const convex = learnerConvex(convexUrl);
+  const controlPlaneUrl =
+    process.env.CONTROL_PLANE_URL ??
+    (await readEnvLocalValue("VITE_API_URL", envLocal)) ??
+    "http://127.0.0.1:8787";
+  const convex = learnerConvex(controlPlaneUrl);
   const tag = `[gateway-smoke] ${options.slug}`;
 
   const health = await gatewayRequest("/__llp/health", { host: "x" }).catch((error) => fail(`gateway unreachable at ${GATEWAY.host}:${GATEWAY.port}: ${error.message}`));

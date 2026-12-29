@@ -1,68 +1,91 @@
-import { Suspense, useEffect } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router";
-import { SignInButton, UserButton, useUser } from "@clerk/react";
-import { useConvexAuth, useMutation, useQuery } from "convex/react";
-import { api } from "../../convex/_generated/api";
+import { useCognitoAuth } from "../lib/cognitoAuthContext";
+import { api, useControlPlaneMutation, useControlPlaneQueryState } from "../lib/controlPlaneApi";
 import { authConfigured, env } from "../lib/env";
 import { workspaceEndpoints } from "../lib/workspaceEndpoints";
 import { ErrorBoundary } from "./ErrorBoundary";
 
 function AccountControls() {
-  const syncCurrent = useMutation(api.users.syncCurrent);
-  const { isLoaded, isSignedIn, user } = useUser();
-  const { isAuthenticated } = useConvexAuth();
+  const syncCurrent = useControlPlaneMutation(api.users.syncCurrent);
+  const { isSignedIn, user, signIn, signOut } = useCognitoAuth();
+  const [menuOpen, setMenuOpen] = useState(false);
   const userId = user?.id ?? null;
+
   useEffect(() => {
-    // Workspace cookies outlive the Clerk session unless they are revoked.
-    if (isLoaded) void workspaceEndpoints.setOwner(userId);
-  }, [isLoaded, userId]);
+    // Only a sign-in: tokens live in memory, so every page load starts without a
+    // user, and that must not revoke the workspaces open in other tabs. Signing
+    // out revokes them in CognitoAuthProvider.
+    if (userId) void workspaceEndpoints.setOwner(userId);
+  }, [userId]);
+
   useEffect(() => {
-    // Only once Convex has the Clerk token; before that the mutation would run anonymously.
-    if (isSignedIn && isAuthenticated) void syncCurrent({}).catch(() => undefined);
-  }, [isSignedIn, isAuthenticated, syncCurrent]);
-  if (isSignedIn) return <UserButton />;
+    if (isSignedIn && userId) void syncCurrent({}).catch(() => undefined);
+  }, [isSignedIn, userId, syncCurrent]);
+
+  if (isSignedIn && user) {
+    const label = user.name || user.email || `Learner ${user.id.slice(-6)}`;
+    return (
+      <div className="account-menu">
+        <button
+          className="nav-link nav-button"
+          type="button"
+          onClick={() => setMenuOpen((open) => !open)}
+          aria-expanded={menuOpen}
+        >
+          {label}
+        </button>
+        {menuOpen ? (
+          <button
+            className="nav-link nav-button"
+            type="button"
+            onClick={() => {
+              setMenuOpen(false);
+              void signOut();
+            }}
+          >
+            Sign out
+          </button>
+        ) : null}
+      </div>
+    );
+  }
+
   return (
-    <SignInButton mode="modal">
-      <button className="nav-link nav-button">Sign in</button>
-    </SignInButton>
+    <button className="nav-link nav-button" type="button" onClick={() => void signIn()}>
+      Sign in
+    </button>
   );
 }
 
 /**
- * Gate the routed page on a Clerk sign-in and on Convex having accepted the
- * Clerk token (only rendered when auth is configured): queries that need the
- * learner's identity throw until `useConvexAuth().isAuthenticated`.
+ * Gate routed pages (except /auth/callback) on a Cognito sign-in when auth is configured.
  */
 function SignedInOutlet() {
-  const { isLoaded, isSignedIn } = useUser();
-  const { isLoading, isAuthenticated } = useConvexAuth();
+  const { pathname } = useLocation();
+  const { isLoaded, isSignedIn, authError, signIn } = useCognitoAuth();
+  if (pathname === "/auth/callback") return <Outlet />;
   if (!isLoaded) return <p className="muted">Loading…</p>;
   if (!isSignedIn) {
     return (
       <section className="notice">
         <h1>Sign in to start a scenario</h1>
         <p>Sessions belong to the signed-in learner; sign in to browse and launch scenarios.</p>
-      </section>
-    );
-  }
-  if (isLoading) return <p className="muted">Connecting…</p>;
-  if (!isAuthenticated) {
-    return (
-      <section className="notice">
-        <h1>Signed in, but the backend did not accept the session</h1>
-        <p>
-          Convex rejected the Clerk token. Check the Clerk JWT template named <code>convex</code> and the
-          deployment&apos;s <code>CLERK_JWT_ISSUER_DOMAIN</code> (see <code>docs/user-accounts.md</code>).
-        </p>
+        {authError ? <p className="muted">{authError}</p> : null}
+        <button className="button button-primary" type="button" onClick={() => void signIn()}>
+          Sign in with Cognito
+        </button>
       </section>
     );
   }
   return <Outlet />;
 }
 
-/** Operators only: the role comes from Convex (users.viewer), never from the client. */
+/** Operators only: the role comes from the control plane (users.viewer), never from the client. */
 function AdminLink() {
-  const viewer = useQuery(api.users.viewer);
+  const { isSignedIn } = useCognitoAuth();
+  // Outside the page's ErrorBoundary: without an answer there is just no link.
+  const { value: viewer } = useControlPlaneQueryState(api.users.viewer, authConfigured && !isSignedIn ? "skip" : {});
   if (!viewer?.operator) return null;
   return <NavLink to="/admin" className="nav-link">Admin</NavLink>;
 }

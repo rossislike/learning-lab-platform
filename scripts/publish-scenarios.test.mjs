@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assertScenarioArtifactApproval } from "../convex/scenarioArtifactPolicy.ts";
+import { assertScenarioArtifactApproval } from "../control-plane/domain/scenarioArtifactPolicy.ts";
 import { describeArtifact, runtimeContractFor } from "./publish-scenarios.mjs";
 import { listTarEntries } from "./scenario-bundle.mjs";
 import { loadCatalog } from "./scenario-catalog.mjs";

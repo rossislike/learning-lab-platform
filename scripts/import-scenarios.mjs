@@ -1,5 +1,5 @@
 // Validates scenarios/ and writes:
-//   convex/scenarioSeedData.ts        areas + scenarios (markdown inlined)
+//   control-plane/domain/scenarioSeedData.ts   areas + scenarios (markdown inlined)
 //   build/scenarios/<slug>.<sha256>.tar learner bundles (solutions, solve scripts excluded)
 //   build/scenarios/index.json        slug → bundle digest, size, key
 //
@@ -18,7 +18,7 @@ import { CatalogError, displayPath, loadCatalog, projectRoot, scenariosRoot, toS
 const KNOWN_FLAGS = ["--check", "--no-bundle"];
 const DEFAULT_PATHS = {
   catalogRoot: scenariosRoot,
-  seedPath: resolve(projectRoot, "convex/scenarioSeedData.ts"),
+  seedPath: resolve(projectRoot, "control-plane/domain/scenarioSeedData.ts"),
   bundleRoot: resolve(projectRoot, "build/scenarios"),
 };
 
