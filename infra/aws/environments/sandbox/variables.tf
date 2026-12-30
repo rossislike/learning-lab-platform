@@ -46,21 +46,21 @@ variable "app_url" {
 }
 
 variable "additional_callback_urls" {
-  description = "Optional extra OAuth callback URLs (e.g. local Vite dev server)."
+  description = "Optional extra OAuth callback URLs (local TLS proxy in front of kind gateway at :8443 and direct Vite at :5174)."
   type        = list(string)
-  default     = ["http://localhost:5174/auth/callback"]
+  default     = ["https://app.lab.localhost:8443/auth/callback", "http://localhost:5174/auth/callback"]
 }
 
 variable "additional_logout_urls" {
   description = "Optional extra OAuth logout URLs."
   type        = list(string)
-  default     = ["http://localhost:5174"]
+  default     = ["https://app.lab.localhost:8443", "http://localhost:5174"]
 }
 
 variable "additional_cors_origins" {
   description = "Optional extra browser origins allowed by API Gateway CORS."
   type        = list(string)
-  default     = ["http://localhost:5174"]
+  default     = ["https://app.lab.localhost:8443", "http://localhost:5174"]
 }
 
 variable "max_active_sessions" {

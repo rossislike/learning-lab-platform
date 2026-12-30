@@ -7,14 +7,27 @@
 //   npm run cluster:logs      follow dispatcher + gateway logs
 //   npm run cluster:down      delete the cluster
 //
-// The control-plane URL and the runner secret come from .env.local unless
-// CONTROL_PLANE_URL / RUNNER_SHARED_SECRET are set.
+// Environment overrides (all optional; defaults come from .env.local and deploy/helm/learning-lab/values.yaml):
+//   CONTROL_PLANE_URL         control-plane API URL (defaults to .env.local CONTROL_PLANE_URL / VITE_API_URL)
+//   RUNNER_SHARED_SECRET      runner shared secret (defaults to .env.local RUNNER_SHARED_SECRET)
+//   GATEWAY_APP_UPSTREAM      host:port for app proxy (default host.docker.internal:5174)
+//   GATEWAY_HOST_SUFFIX       override gateway.hostSuffix (e.g. lab.localhost)
+//   GATEWAY_APP_ORIGIN        override gateway.appOrigin (e.g. https://app.lab.localhost:8443)
+//   GATEWAY_PUBLIC_SCHEME     override gateway.publicScheme (http|https)
+//   GATEWAY_PUBLIC_PORT       override gateway.publicPort (e.g. 8443)
+//   GATEWAY_SECURE_COOKIES    override gateway.secureCookies (true|false)
+//   GATEWAY_DEV_PAGE          override gateway.devPage (true|false)
+//   SKIP_IMAGE_BUILD=1        skip docker builds when both local images already exist
+//
 // Requires: docker, kind, kubectl, helm.
 
 import { spawn } from "node:child_process";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { rmSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { redactSecrets } from "./deploy-dev.mjs";
 import { readEnvLocalValue } from "./env-local.mjs";
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -31,7 +44,26 @@ function fail(message) {
   throw new Error(`[cluster] ${message}`);
 }
 
-function run(command, args, { capture = false, env, allowFailure = false } = {}) {
+function parseOptionalBooleanEnv(name, raw) {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  if (trimmed === "true") return true;
+  if (trimmed === "false") return false;
+  fail(`${name} must be "true" or "false" (got ${JSON.stringify(raw)})`);
+}
+
+function parseOptionalPortEnv(name, raw) {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  if (!/^\d+$/.test(trimmed)) fail(`${name} must be an integer port 1-65535 (got ${JSON.stringify(raw)})`);
+  const port = Number(trimmed);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    fail(`${name} must be an integer port 1-65535 (got ${JSON.stringify(raw)})`);
+  }
+  return port;
+}
+
+function run(command, args, { capture = false, env, allowFailure = false, redact = [] } = {}) {
   return new Promise((resolveRun, reject) => {
     const child = spawn(command, args, {
       cwd: projectRoot,
@@ -44,7 +76,9 @@ function run(command, args, { capture = false, env, allowFailure = false } = {})
     child.stderr?.on("data", (chunk) => (stderr += chunk));
     child.on("error", (error) => reject(new Error(`${command} not found: ${error.message}`)));
     child.on("close", (code) => {
-      if (code !== 0 && !allowFailure) return reject(new Error(`${command} ${args.join(" ")} exited ${code}\n${stderr}`));
+      if (code !== 0 && !allowFailure) {
+        return reject(new Error(redactSecrets(`${command} ${args.join(" ")} exited ${code}\n${stderr}`, redact)));
+      }
       resolveRun({ code, stdout, stderr });
     });
   });
@@ -76,8 +110,20 @@ async function settings() {
   // Inside kind pods, loopback on the developer's host is reached via host.docker.internal.
   const controlPlaneUrl = rawUrl.replace(/^http:\/\/(127\.0\.0\.1|localhost)(?=:|\/|$)/i, "http://host.docker.internal");
   const runnerSecret = process.env.RUNNER_SHARED_SECRET ?? (await readEnvLocalValue("RUNNER_SHARED_SECRET", envLocal));
+  // Remove from process.env immediately so child processes (docker, kind, kubectl, helm) never inherit it.
+  delete process.env.RUNNER_SHARED_SECRET;
   if (!runnerSecret) fail("RUNNER_SHARED_SECRET (in .env.local) is required and must match the control plane");
-  return { controlPlaneUrl, runnerSecret, appUpstream: process.env.GATEWAY_APP_UPSTREAM ?? "host.docker.internal:5174" };
+  return {
+    controlPlaneUrl,
+    runnerSecret,
+    appUpstream: process.env.GATEWAY_APP_UPSTREAM ?? "host.docker.internal:5174",
+    hostSuffix: process.env.GATEWAY_HOST_SUFFIX?.trim() || undefined,
+    appOrigin: process.env.GATEWAY_APP_ORIGIN?.trim() || undefined,
+    publicScheme: process.env.GATEWAY_PUBLIC_SCHEME?.trim() || undefined,
+    publicPort: parseOptionalPortEnv("GATEWAY_PUBLIC_PORT", process.env.GATEWAY_PUBLIC_PORT),
+    secureCookies: parseOptionalBooleanEnv("GATEWAY_SECURE_COOKIES", process.env.GATEWAY_SECURE_COOKIES),
+    devPage: parseOptionalBooleanEnv("GATEWAY_DEV_PAGE", process.env.GATEWAY_DEV_PAGE),
+  };
 }
 
 async function clusterExists() {
@@ -94,7 +140,22 @@ async function createCluster() {
   await run("kind", ["create", "cluster", "--name", CLUSTER, "--config", configPath, "--wait", "120s"]);
 }
 
+async function imagesExistLocally() {
+  for (const image of Object.values(IMAGES)) {
+    const res = await run("docker", ["image", "inspect", image], { capture: true, allowFailure: true });
+    if (res.code !== 0) return false;
+  }
+  return true;
+}
+
 async function buildImages() {
+  if (process.env.SKIP_IMAGE_BUILD === "1") {
+    if (await imagesExistLocally()) {
+      console.log("[cluster] SKIP_IMAGE_BUILD=1 and local images exist; skipping docker build");
+      return;
+    }
+    console.log("[cluster] SKIP_IMAGE_BUILD=1 was set, but local images are missing; building images...");
+  }
   await run("bash", ["images/session-workspace/build.sh"]);
   await run("docker", ["build", "-f", "images/platform/Dockerfile", "-t", IMAGES.platform, "."]);
 }
@@ -125,21 +186,78 @@ async function recoverPendingRelease() {
   else await helm(["uninstall", "-n", NAMESPACE, RELEASE, "--wait"]);
 }
 
-async function deployChart() {
-  const { controlPlaneUrl, runnerSecret, appUpstream } = await settings();
-  await recoverPendingRelease();
-  // --set-string: these values are opaque strings (a URL with ":" and "//", a
-  // secret that may look like a number or contain ","), never YAML to parse.
-  await helm([
+export function buildHelmUpgradeArgs({
+  secretsFile,
+  appUpstream,
+  hostSuffix,
+  appOrigin,
+  publicScheme,
+  publicPort,
+  secureCookies,
+  devPage,
+}) {
+  const args = [
     "upgrade", "--install", RELEASE, "deploy/helm/learning-lab",
     "--namespace", NAMESPACE, "--create-namespace",
-    "--set-string", `controlPlaneUrl=${escapeSetValue(controlPlaneUrl)}`,
-    "--set-string", `runnerSecret=${escapeSetValue(runnerSecret)}`,
+    "-f", secretsFile,
     "--set-string", `gateway.appUpstream=${escapeSetValue(appUpstream)}`,
     "--set-string", `images.session=${escapeSetValue(IMAGES.session)}`,
     "--set-string", `images.platform=${escapeSetValue(IMAGES.platform)}`,
-    "--wait", "--timeout", "180s",
-  ]);
+  ];
+  if (hostSuffix) args.push("--set-string", `gateway.hostSuffix=${escapeSetValue(hostSuffix)}`);
+  if (appOrigin) args.push("--set-string", `gateway.appOrigin=${escapeSetValue(appOrigin)}`);
+  if (publicScheme) args.push("--set-string", `gateway.publicScheme=${escapeSetValue(publicScheme)}`);
+  if (publicPort !== undefined && publicPort !== "") {
+    const port = Number(publicPort);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      fail(`publicPort must be an integer 1-65535 (got ${JSON.stringify(publicPort)})`);
+    }
+    args.push("--set", `gateway.publicPort=${port}`);
+  }
+  if (typeof secureCookies === "boolean") args.push("--set", `gateway.secureCookies=${secureCookies}`);
+  if (typeof devPage === "boolean") args.push("--set", `gateway.devPage=${devPage}`);
+  args.push("--wait", "--timeout", "180s");
+  return args;
+}
+
+export async function withSecretValuesFile(values, callback) {
+  const dir = await mkdtemp(join(tmpdir(), "llp-cluster-"));
+  const file = join(dir, "secrets.yaml");
+  const onSignal = (signal) => {
+    rmSync(dir, { recursive: true, force: true });
+    process.exit(signal === "SIGINT" ? 130 : 143);
+  };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
+  try {
+    await chmod(dir, 0o700);
+    await writeFile(file, `${JSON.stringify(values)}\n`, { mode: 0o600, flag: "wx" });
+    return await callback(file);
+  } finally {
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+async function deployChart(cfg) {
+  const { controlPlaneUrl, runnerSecret, appUpstream, hostSuffix, appOrigin, publicScheme, publicPort, secureCookies, devPage } = cfg;
+  await recoverPendingRelease();
+  await withSecretValuesFile({ controlPlaneUrl, runnerSecret }, (secretsFile) =>
+    helm(
+      buildHelmUpgradeArgs({
+        secretsFile,
+        appUpstream,
+        hostSuffix,
+        appOrigin,
+        publicScheme,
+        publicPort,
+        secureCookies,
+        devPage,
+      }),
+      { redact: [runnerSecret] },
+    ),
+  );
   // Pick up new image contents under the same tag.
   await kubectl(["-n", NAMESPACE, "rollout", "restart", "deployment/llp-dispatcher", "deployment/llp-gateway"]);
   await kubectl(["-n", NAMESPACE, "rollout", "status", "deployment/llp-dispatcher", "--timeout=120s"]);
@@ -167,21 +285,28 @@ async function main(argv) {
   switch (command) {
     case "up": {
       await requireTools();
+      const cfg = await settings();
       if (!(await clusterExists())) await createCluster();
       else console.log(`[cluster] kind cluster "${CLUSTER}" already exists`);
       await buildImages();
       await loadImages();
-      await deployChart();
-      console.log("[cluster] up. Gateway: http://127.0.0.1:8080/__llp/health ; try: npm run gateway:smoke");
+      await deployChart(cfg);
+      if (cfg.appOrigin) {
+        console.log(`[cluster] up. Gateway: http://127.0.0.1:8080/__llp/health (appOrigin: ${cfg.appOrigin})`);
+      } else {
+        console.log("[cluster] up. Gateway: http://127.0.0.1:8080/__llp/health ; try: npm run gateway:smoke");
+      }
       return;
     }
-    case "deploy":
+    case "deploy": {
       await requireTools();
       if (!(await clusterExists())) fail(`cluster "${CLUSTER}" does not exist; run npm run cluster:up`);
+      const cfg = await settings();
       await buildImages();
       await loadImages();
-      await deployChart();
+      await deployChart(cfg);
       return;
+    }
     case "status":
       return status();
     case "logs":
@@ -194,9 +319,11 @@ async function main(argv) {
   }
 }
 
-try {
-  await main(process.argv.slice(2));
-} catch (error) {
-  console.error(error.message ?? error);
-  process.exitCode = 1;
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    await main(process.argv.slice(2));
+  } catch (error) {
+    console.error(error.message ?? error);
+    process.exitCode = 1;
+  }
 }

@@ -6,7 +6,7 @@ export const env = {
   authMode: (import.meta.env.VITE_AUTH_MODE as string | undefined) ?? "disabled",
   cognitoDomain: (import.meta.env.VITE_COGNITO_DOMAIN as string | undefined)?.replace(/\/+$/, ""),
   cognitoClientId: import.meta.env.VITE_COGNITO_CLIENT_ID as string | undefined,
-  cognitoRedirectUri: import.meta.env.VITE_COGNITO_REDIRECT_URI as string | undefined,
+  cognitoRedirectUri: (import.meta.env.VITE_COGNITO_REDIRECT_URI as string | undefined)?.trim() || undefined,
   productSurface: (import.meta.env.VITE_PRODUCT_SURFACE as string | undefined) ?? "local",
   /** Shown in the header and used as the default learner label when auth is disabled. */
   defaultLearnerLabel: (import.meta.env.VITE_LEARNER_LABEL as string | undefined) ?? "learner",

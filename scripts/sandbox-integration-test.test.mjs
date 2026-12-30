@@ -108,17 +108,20 @@ test("parseAppSyncEventPayloads handles JSON strings, arrays, and ignores malfor
   assert.deepEqual(parseAppSyncEventPayloads(JSON.stringify({ kind: "catalog" })), [{ kind: "catalog" }]);
 });
 
-test("parseTestCliArgs parses flags, env override, and rejects missing flag values", () => {
+test("parseTestCliArgs parses flags, env override, --allow-preapproved, and rejects missing flag values", () => {
   assert.deepEqual(parseTestCliArgs(["--branch", "feat/x", "--outputs", "build/out.json"], {}), {
     branch: "feat/x",
     sandboxOverride: undefined,
     outputsPath: "build/out.json",
+    allowPreapproved: false,
   });
-  assert.deepEqual(parseTestCliArgs([], { SANDBOX_NAME_OVERRIDE: "custom-1" }), {
+  assert.deepEqual(parseTestCliArgs(["--allow-preapproved"], { SANDBOX_NAME_OVERRIDE: "custom-1" }), {
     branch: undefined,
     sandboxOverride: "custom-1",
     outputsPath: undefined,
+    allowPreapproved: true,
   });
+  assert.throws(() => parseTestCliArgs(["--allow-preapproved"], { CI: "true" }), /--allow-preapproved is not permitted when CI is set/);
   assert.throws(() => parseTestCliArgs(["--unknown"], {}), /unknown argument/);
   assert.throws(() => parseTestCliArgs(["--branch"], {}), /--branch requires a value/);
   assert.throws(() => parseTestCliArgs(["--sandbox", "--outputs", "a.json"], {}), /--sandbox requires a value/);

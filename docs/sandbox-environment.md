@@ -113,18 +113,94 @@ Pass `-f sandbox_name=<slug>` to target an explicit sandbox name instead of
 deriving it from the branch. Sandboxes stay running after `deploy` or
 `deploy-and-test` until you run `destroy`.
 
-## Running locally
+## Running locally (end-to-end with `kind` + TLS proxy + Vite)
 
-With AWS credentials configured locally:
+To run the full interactive experience (real AWS Cognito sign-in, API Gateway,
+Lambda, DynamoDB, AppSync Events **plus** real terminal/OpenVSCode/React
+preview session pods on your local `kind` cluster — ~$0/month with no EKS):
+
+### One-time local HTTPS setup (`mkcert`)
+
+`sandbox:dev` serves the app at **`https://app.lab.localhost:8443`** and session
+endpoints at **`https://ws-<route>.lab.localhost:8443`** and
+**`https://pv-<route>.lab.localhost:8443`**. All three share the registrable
+domain `lab.localhost` (same-site for `SameSite=Lax` cookies, cross-origin for
+ADR 0004 preview isolation), use HTTPS for Cognito callbacks, and exercise the
+production `__Host-llp` `Secure; HttpOnly; SameSite=Lax; Path=/` cookie flow.
+
+Install and trust a local CA once with `mkcert`:
 
 ```bash
-npm run sandbox:deploy          # terraform apply + bundle & upload Lambdas + seed catalog
-npm run sandbox:test            # run AWS integration suite against this branch's sandbox
-npm run sandbox:status          # /health, Lambda config, SQS DLQs
-npm run sandbox:destroy         # terraform destroy for this branch's sandbox
+brew install mkcert && mkcert -install
+```
+
+*(Chrome and Firefox automatically resolve `*.lab.localhost` to `127.0.0.1` per
+RFC 6761. Safari does not resolve arbitrary `*.localhost` subdomains on macOS;
+use Chrome or Firefox, or add explicit `127.0.0.1 app.lab.localhost` entries in
+`/etc/hosts` if testing only the app shell in Safari.)*
+
+### Start `sandbox:dev`
+
+```bash
+npm run sandbox:dev
+```
+
+One command handles everything:
+1. Ensures a locally trusted `mkcert` wildcard certificate for
+   `app.lab.localhost` and `*.lab.localhost` exists under `build/sandbox/tls/`.
+2. Deploys (or updates) your current branch's AWS serverless sandbox if needed
+   (including allowing `https://app.lab.localhost:8443` in Cognito and API
+   Gateway CORS).
+3. Re-seeds the scenario catalog and approves all active scenarios via the
+   sandbox's IAM-only `admin` Lambda so every lab can start sessions.
+4. Configures and starts your local `kind` cluster (`llp-dispatcher` +
+   `llp-gateway`, mounting `scenarios/` via `hostPath`) pointed at the AWS
+   sandbox API with `gateway.hostSuffix=lab.localhost`,
+   `gateway.appOrigin=https://app.lab.localhost:8443`,
+   `gateway.publicScheme=https`, `gateway.publicPort=8443`,
+   `gateway.secureCookies=true`, and `gateway.devPage=false`.
+5. Starts a local HTTPS/WSS TLS proxy (`127.0.0.1:8443` → `127.0.0.1:8080`) and
+   the local Vite dev server (`127.0.0.1:5174` with `--strictPort`) wired to the
+   sandbox's Cognito, API, and AppSync Events outputs.
+
+Then open **`https://app.lab.localhost:8443`**, sign in with Cognito, and launch
+any scenario.
+
+> **Note:** Running `npm run cluster:deploy` (or `npm run dev:all`) directly
+> resets the local `kind` gateway/dispatcher back to `.env.local` and plain-HTTP
+> `http://app.lab.localhost:8080`. Re-run `npm run sandbox:dev -- --skip-build`
+> whenever you want to point `kind` back at your AWS sandbox.
+
+Useful flags & individual commands:
+
+```bash
+npm run sandbox:dev -- --skip-build   # faster restart reusing existing local Docker images
+npm run sandbox:dev -- --deploy       # force Terraform + Lambda redeploy first
+npm run sandbox:dev -- --skip-cluster # Vite only on http://localhost:5174 (no mkcert or kind)
+npm run sandbox:approve               # seed catalog + approve all active scenarios and exit
+npm run sandbox:deploy                # terraform apply + bundle & upload Lambdas + seed catalog
+npm run sandbox:test                  # run AWS integration suite against this branch's sandbox
+npm run sandbox:test -- --allow-preapproved # allow running sandbox:test after sandbox:dev approved all scenarios
+npm run sandbox:status                # /health, Lambda config, SQS DLQs
+npm run sandbox:destroy               # terraform destroy for this branch's sandbox
 ```
 
 Pass `-- --branch <name>` or `-- --sandbox <name>` to target another sandbox.
+To grant yourself operator access (`/admin`) after signing in once:
+
+```bash
+OUTPUTS="build/sandbox/$(node scripts/sandbox-name.mjs --json | node -e 'console.log(JSON.parse(require("fs").readFileSync(0,"utf8")).slug)')/outputs.json"
+npm run operator:grant -- \
+  --function "$(node -p "JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')).admin_lambda_name" "$OUTPUTS")" \
+  --region "$(node -p "JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')).aws_region" "$OUTPUTS")" \
+  --email you@example.com
+```
+
+*(Note: stop the local `kind` dispatcher with `npm run cluster:down` before
+running `npm run sandbox:test` against the same sandbox, so the live dispatcher
+does not race with the integration test's simulated dispatcher calls. If you
+already ran `npm run sandbox:dev` on that sandbox, pass `-- --allow-preapproved`
+to `npm run sandbox:test`.)*
 
 ## What the integration test suite verifies (`scripts/sandbox-integration-test.mjs`)
 

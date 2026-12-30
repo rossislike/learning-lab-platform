@@ -28,6 +28,8 @@
     "deploy:dev": "node scripts/deploy-dev.mjs",
     "sandbox:name": "node scripts/sandbox-name.mjs",
     "sandbox:deploy": "node scripts/deploy-sandbox.mjs deploy",
+    "sandbox:dev": "node scripts/sandbox-dev.mjs",
+    "sandbox:approve": "node scripts/sandbox-dev.mjs --approve-only",
     "sandbox:test": "node scripts/sandbox-integration-test.mjs",
     "sandbox:status": "node scripts/deploy-sandbox.mjs status",
     "sandbox:destroy": "node scripts/deploy-sandbox.mjs destroy",

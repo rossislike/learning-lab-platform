@@ -16,7 +16,7 @@
 //   8. SQS DLQ health (zero messages in stream-publisher-dlq and sweep-dlq)
 //
 // Usage:
-//   npm run sandbox:test [-- --branch <name> | --sandbox <name>]
+//   npm run sandbox:test [-- --branch <name> | --sandbox <name>] [--allow-preapproved]
 //   node scripts/sandbox-integration-test.mjs --outputs build/sandbox/<slug>/outputs.json
 
 import assert from "node:assert/strict";
@@ -77,6 +77,7 @@ export function parseTestCliArgs(argv, env = process.env) {
   let branch;
   let sandboxOverride = env.SANDBOX_NAME_OVERRIDE || undefined;
   let outputsPath;
+  let allowPreapproved = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--branch") {
@@ -88,11 +89,16 @@ export function parseTestCliArgs(argv, env = process.env) {
     } else if (arg === "--outputs") {
       outputsPath = readFlagValue(argv, i, arg);
       i += 1;
+    } else if (arg === "--allow-preapproved") {
+      allowPreapproved = true;
     } else {
       throw new Error(`[sandbox-test] unknown argument: ${arg}`);
     }
   }
-  return { branch, sandboxOverride, outputsPath };
+  if (allowPreapproved && Boolean(env.CI)) {
+    throw new Error("[sandbox-test] --allow-preapproved is not permitted when CI is set");
+  }
+  return { branch, sandboxOverride, outputsPath, allowPreapproved };
 }
 
 function runAws(args, { allowFailure = false, redact = [] } = {}) {
@@ -493,7 +499,7 @@ async function resolveOutputs({ branch, sandboxOverride, outputsPath }) {
   return await loadSandboxOutputs({ identity, backend });
 }
 
-async function runSuite(outputs) {
+async function runSuite(outputs, { allowPreapproved = false } = {}) {
   const runId = `${Date.now().toString(36)}-${randomBytes(3).toString("hex")}`;
   const api = createApiClient(outputs.api_url);
   const runnerSecret = await readRunnerSecret(outputs);
@@ -680,11 +686,50 @@ async function runSuite(outputs) {
         { labId: unapprovedLab._id, learnerLabel: "Sandbox Learner A" },
         api.learnerHeaders(learnerA),
       );
-      assert.ok(
-        rejected.status === 400 || rejected.status === 409,
-        `Expected unapproved scenario request to fail with 400/409, got ${rejected.status}: ${rejected.text}`,
-      );
-      assert.match(rejected.text, /not approved/i);
+      if (allowPreapproved && !process.env.CI && rejected.status === 200 && typeof rejected.json?.value === "string") {
+        // Opt-in for local sandboxes where `npm run sandbox:dev` approved all active scenarios.
+        const extraSessionId = rejected.json.value;
+        let extraCleaned = false;
+        try {
+          await api.expectSuccess(
+            "/api/v1/mutation",
+            "sessions:stop",
+            { sessionId: extraSessionId, reason: "Cleanup already-approved local check" },
+            api.learnerHeaders(learnerA),
+          );
+          await api.expectSuccess("/api/mutation", "sessions:markCleaned", {
+            runnerSecret,
+            sessionId: extraSessionId,
+            summary: "Cleaned after local already-approved check",
+          });
+          extraCleaned = true;
+        } finally {
+          if (!extraCleaned) {
+            await api
+              .rpc(
+                "/api/v1/mutation",
+                "sessions:stop",
+                { sessionId: extraSessionId, reason: "Cleanup already-approved local check (fallback)" },
+                api.learnerHeaders(learnerA),
+              )
+              .catch(() => {});
+            await api
+              .rpc("/api/mutation", "sessions:markCleaned", {
+                runnerSecret,
+                sessionId: extraSessionId,
+                summary: "Cleaned in finally block after local already-approved check",
+              })
+              .catch(() => {});
+          }
+        }
+        console.log(`        (note: ${UNAPPROVED_SCENARIO_SLUG} was already approved locally; allowed via --allow-preapproved)`);
+      } else {
+        assert.ok(
+          rejected.status === 400 || rejected.status === 409,
+          `Expected unapproved scenario request to fail with 400/409, got ${rejected.status}: ${rejected.text}`,
+        );
+        assert.match(rejected.text, /not approved/i);
+      }
 
       // Approve first-commit via admin Lambda and confirm idempotency.
       const { scenarios } = await loadCatalog();
@@ -1054,7 +1099,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const cli = parseTestCliArgs(process.argv.slice(2));
     const outputs = await resolveOutputs(cli);
-    await runSuite(outputs);
+    await runSuite(outputs, { allowPreapproved: cli.allowPreapproved });
   } catch (error) {
     console.error(`[sandbox-test] FAILED: ${error.message ?? error}`);
     process.exitCode = 1;

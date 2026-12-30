@@ -138,6 +138,7 @@ npm run infra:test            # Terraform tests of modules/control-plane (mock p
 npm run infra:dev:plan        # Terraform for dev (docs/dev-environment.md)
 npm run deploy:dev            # images → control-plane → chart → dns → scenarios → frontend
 npm run sandbox:deploy        # branch-linked AWS serverless control-plane sandbox (docs/sandbox-environment.md)
+npm run sandbox:dev           # run Vite + local TLS proxy + kind sessions against your AWS sandbox (https://app.lab.localhost:8443)
 npm run sandbox:test          # run AWS integration tests against the branch sandbox
 npm run sandbox:destroy       # tear down the branch sandbox
 ```
