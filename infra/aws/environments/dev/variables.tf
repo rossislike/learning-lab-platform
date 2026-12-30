@@ -86,7 +86,7 @@ variable "terraform_state_key" {
 
 variable "terraform_state_kms_key_arn" {
   type    = string
-  default = "arn:aws:kms:us-east-2:442359104502:key/473fd4c0-6d38-4dc6-8a29-013b895a9eb2"
+  default = "arn:aws:kms:us-east-2:442359104502:key/9f9a0f69-8e3b-4181-aa71-adfaa5c28064"
 }
 
 variable "github_sub_claim_prefix" {
