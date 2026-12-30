@@ -3,7 +3,7 @@
   "accountId": "442359104502",
   "bucket": "learning-lab-platform-production-tfstate-442359104502-us-east-2",
   "region": "us-east-2",
-  "kmsKeyId": "arn:aws:kms:us-east-2:442359104502:key/473fd4c0-6d38-4dc6-8a29-013b895a9eb2",
+  "kmsKeyId": "arn:aws:kms:us-east-2:442359104502:key/9f9a0f69-8e3b-4181-aa71-adfaa5c28064",
   "roots": {
     "accountSecurity": {
       "directory": "infra/aws/account-security",
