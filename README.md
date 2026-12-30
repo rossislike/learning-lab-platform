@@ -135,7 +135,7 @@ npm run agent:integration     # drive the session image over Docker
 npm run test:runner           # unit tests for control-plane/, scripts/, runner/
 npm run test:web              # unit tests for the frontend's pure pieces (src/lib)
 npm run lint && npm run build
-npm run infra:test            # Terraform tests of modules/control-plane (mock providers)
+npm run infra:test            # Terraform tests of modules/control-plane and modules/eks-platform (mock providers)
 npm run infra:dev:plan        # Terraform for dev (docs/dev-environment.md)
 npm run deploy:dev            # images → control-plane → chart → dns → scenarios → frontend
 npm run sandbox:deploy        # branch-linked AWS serverless control-plane sandbox (docs/sandbox-environment.md)
