@@ -47,9 +47,10 @@ function fail(message) {
 function run(command, args, { capture = false, env, cwd = projectRoot, allowFailure = false, redact = [], input } = {}) {
   return new Promise((resolveRun, reject) => {
     const stdin = input === undefined ? (capture ? "ignore" : "inherit") : "pipe";
+    const awsEnv = command === "aws" ? { AWS_PAGER: "", AWS_CLI_AUTO_PROMPT: "off" } : undefined;
     const child = spawn(command, args, {
       cwd,
-      env: { ...process.env, ...env },
+      env: { ...process.env, ...awsEnv, ...env },
       stdio: [stdin, capture ? "pipe" : "inherit", capture ? "pipe" : "inherit"],
     });
     let stdout = "";
@@ -243,6 +244,32 @@ export async function ensureSandboxRunnerSecret({ outputs, envSecret }, exec = r
   return { status: "generated" };
 }
 
+export async function seedSandboxCatalog(outputs, exec = run) {
+  const dir = await mkdtemp(join(tmpdir(), "llp-sbx-seed-"));
+  const outFile = join(dir, "seed.json");
+  try {
+    const { stdout } = await exec(
+      "aws",
+      [
+        "lambda", "invoke",
+        "--function-name", outputs.admin_lambda_name,
+        "--region", outputs.aws_region,
+        "--cli-binary-format", "raw-in-base64-out",
+        "--payload", JSON.stringify({ action: "seedCatalog" }),
+        "--output", "json",
+        outFile,
+      ],
+      { capture: true },
+    );
+    const meta = JSON.parse((stdout ?? "").trim() || "{}");
+    const responseText = await readFile(outFile, "utf8");
+    if (meta.FunctionError) fail(`admin Lambda seedCatalog failed: ${responseText}`);
+    return responseText.trim();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 export function formatMarkdownCodeCell(value) {
   const sanitized = String(value ?? "")
     .replace(/[\r\n]+/g, " ")
@@ -299,28 +326,8 @@ async function deploy({ identity, backend }) {
   }
 
   // 4. Seed the scenario catalog via the IAM-only admin Lambda
-  const dir = await mkdtemp(join(tmpdir(), "llp-sbx-seed-"));
-  const outFile = join(dir, "seed.json");
-  try {
-    const { stdout } = await run(
-      "aws",
-      [
-        "lambda", "invoke",
-        "--function-name", outputs.admin_lambda_name,
-        "--region", region,
-        "--cli-binary-format", "raw-in-base64-out",
-        "--payload", JSON.stringify({ action: "seedCatalog" }),
-        outFile,
-      ],
-      { capture: true },
-    );
-    const meta = JSON.parse(stdout || "{}");
-    const responseText = await readFile(outFile, "utf8");
-    if (meta.FunctionError) fail(`admin Lambda seedCatalog failed: ${responseText}`);
-    console.log(`[sandbox] catalog seeded: ${responseText.trim()}`);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
+  const seedResponse = await seedSandboxCatalog(outputs);
+  console.log(`[sandbox] catalog seeded: ${seedResponse}`);
 
   console.log(`[sandbox] ready: ${outputs.sandbox_name}`);
   console.log(`  API URL:       ${outputs.api_url}`);

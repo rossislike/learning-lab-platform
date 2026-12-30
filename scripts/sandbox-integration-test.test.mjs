@@ -1,15 +1,30 @@
 import assert from "node:assert/strict";
+import { access, writeFile } from "node:fs/promises";
 import test from "node:test";
 import {
   createEphemeralCognitoUser,
   decodeJwtPayload,
   encodeAppSyncHeader,
+  invokeLambdaJson,
   openAppSyncEventsClient,
   parseAppSyncEventPayloads,
   parseOutputsPayload,
   parseTestCliArgs,
   readRunnerSecret,
 } from "./sandbox-integration-test.mjs";
+
+function assertSingleOutputJsonFlag(args) {
+  const outputIndices = [];
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === "--output" || args[i].startsWith("--output=") || args[i] === "-o") {
+      outputIndices.push(i);
+    }
+  }
+  assert.equal(outputIndices.length, 1, `expected a single --output flag in ${JSON.stringify(args)}`);
+  const idx = outputIndices[0];
+  assert.equal(args[idx], "--output");
+  assert.equal(args[idx + 1], "json", `expected --output json in ${JSON.stringify(args)}`);
+}
 
 const flatSampleOutputs = {
   sandbox_name: "llp-sbx-test-123456",
@@ -134,6 +149,49 @@ test("readRunnerSecret prefers Secrets Manager over env var when runner_secret_a
   assert.equal(fallback, "env-fallback-secret");
 });
 
+test("readRunnerSecret rejects empty or AWS CLI 'None' text output from Secrets Manager", async () => {
+  await assert.rejects(
+    readRunnerSecret(flatSampleOutputs, async () => ({ code: 0, stdout: "None\n", stderr: "" }), {}),
+    /is empty/,
+  );
+  await assert.rejects(
+    readRunnerSecret(flatSampleOutputs, async () => ({ code: 0, stdout: "   \n", stderr: "" }), {}),
+    /is empty/,
+  );
+});
+
+test("invokeLambdaJson passes explicit --output json, parses response JSON, handles whitespace stdout, and cleans up", async () => {
+  let capturedArgs = null;
+  let capturedOutFile = null;
+  const exec = async (args) => {
+    capturedArgs = args;
+    capturedOutFile = args[args.length - 1];
+    await writeFile(capturedOutFile, JSON.stringify({ ok: true, count: 3 }), "utf8");
+    return { code: 0, stdout: "  \n", stderr: "" };
+  };
+
+  const result = await invokeLambdaJson("fn-admin", "us-east-2", { action: "grantOperator" }, exec);
+  assert.deepEqual(result, { ok: true, count: 3 });
+  assert.ok(Array.isArray(capturedArgs));
+  assertSingleOutputJsonFlag(capturedArgs);
+  await assert.rejects(access(capturedOutFile), { code: "ENOENT" });
+});
+
+test("invokeLambdaJson throws on Lambda FunctionError and still cleans up temp file", async () => {
+  let capturedOutFile = null;
+  const exec = async (args) => {
+    capturedOutFile = args[args.length - 1];
+    await writeFile(capturedOutFile, JSON.stringify({ errorMessage: "boom" }), "utf8");
+    return { code: 0, stdout: JSON.stringify({ StatusCode: 200, FunctionError: "Unhandled" }), stderr: "" };
+  };
+
+  await assert.rejects(
+    invokeLambdaJson("fn-admin", "us-east-2", { action: "grantOperator" }, exec),
+    /Lambda fn-admin failed \(Unhandled\):.*"boom"/,
+  );
+  await assert.rejects(access(capturedOutFile), { code: "ENOENT" });
+});
+
 test("createEphemeralCognitoUser cleans up partially created user if password or auth fails", async () => {
   const calls = [];
   const exec = async (args) => {
@@ -158,6 +216,39 @@ test("createEphemeralCognitoUser cleans up partially created user if password or
     /Simulated password failure/,
   );
   assert.deepEqual(calls, ["admin-create-user", "admin-set-user-password", "admin-delete-user"]);
+});
+
+test("createEphemeralCognitoUser passes explicit --output json to admin-initiate-auth", async () => {
+  const header = Buffer.from(JSON.stringify({ alg: "RS256" })).toString("base64url");
+  const payload = Buffer.from(JSON.stringify({ sub: "sub-abc" })).toString("base64url");
+  const fakeJwt = `${header}.${payload}.sig`;
+  let authArgs = null;
+
+  const exec = async (args) => {
+    if (args[1] === "admin-initiate-auth") {
+      authArgs = args;
+      return {
+        code: 0,
+        stdout: JSON.stringify({ AuthenticationResult: { AccessToken: fakeJwt, IdToken: fakeJwt } }),
+        stderr: "",
+      };
+    }
+    return { code: 0, stdout: "{}", stderr: "" };
+  };
+
+  const user = await createEphemeralCognitoUser(
+    {
+      userPoolId: "us-east-2_TestPool",
+      clientId: "client123",
+      region: "us-east-2",
+      email: "json-check@example.invalid",
+      name: "JSON Check",
+    },
+    exec,
+  );
+  assert.equal(user.sub, "sub-abc");
+  assert.ok(Array.isArray(authArgs));
+  assertSingleOutputJsonFlag(authArgs);
 });
 
 test("openAppSyncEventsClient rejects connected if socket closes before connection_ack", async () => {

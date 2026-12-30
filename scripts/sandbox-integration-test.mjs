@@ -97,7 +97,11 @@ export function parseTestCliArgs(argv, env = process.env) {
 
 function runAws(args, { allowFailure = false, redact = [] } = {}) {
   return new Promise((resolveRun, reject) => {
-    const child = spawn("aws", args, { cwd: projectRoot, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("aws", args, {
+      cwd: projectRoot,
+      env: { ...process.env, AWS_PAGER: "", AWS_CLI_AUTO_PROMPT: "off" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk) => (stdout += chunk));
@@ -123,24 +127,25 @@ async function withTempJsonFile(payload, callback) {
   }
 }
 
-async function invokeLambdaJson(functionName, region, payload) {
+export async function invokeLambdaJson(functionName, region, payload, exec = runAws) {
   const dir = await mkdtemp(join(tmpdir(), "llp-sbx-invoke-"));
   const outFile = join(dir, "response.json");
   try {
-    const { stdout } = await runAws([
+    const { stdout } = await exec([
       "lambda", "invoke",
       "--function-name", functionName,
       "--region", region,
       "--cli-binary-format", "raw-in-base64-out",
       "--payload", JSON.stringify(payload),
+      "--output", "json",
       outFile,
     ]);
-    const meta = JSON.parse(stdout || "{}");
+    const meta = JSON.parse((stdout ?? "").trim() || "{}");
     const responseText = await readFile(outFile, "utf8");
     if (meta.FunctionError) {
       throw new Error(`Lambda ${functionName} failed (${meta.FunctionError}): ${responseText}`);
     }
-    return JSON.parse(responseText || "null");
+    return JSON.parse(responseText.trim() || "null");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -156,7 +161,7 @@ export async function readRunnerSecret(outputs, exec = runAws, env = process.env
       "--output", "text",
     ]);
     const raw = stdout.trim();
-    if (!raw) throw new Error("RUNNER_SHARED_SECRET in Secrets Manager is empty");
+    if (!raw || raw === "None") throw new Error("RUNNER_SHARED_SECRET in Secrets Manager is empty");
     if (!raw.startsWith("{")) return raw;
     const parsed = JSON.parse(raw);
     if (typeof parsed.runnerSharedSecret !== "string" || !parsed.runnerSharedSecret) {
@@ -203,9 +208,10 @@ export async function createEphemeralCognitoUser({ userPoolId, clientId, region,
         AuthParameters: { USERNAME: email, PASSWORD: password },
       },
       (file) =>
-        exec(["cognito-idp", "admin-initiate-auth", "--cli-input-json", `file://${file}`, "--region", region], {
-          redact: [password],
-        }),
+        exec(
+          ["cognito-idp", "admin-initiate-auth", "--cli-input-json", `file://${file}`, "--region", region, "--output", "json"],
+          { redact: [password] },
+        ),
     );
 
     const tokens = JSON.parse(authResp.stdout).AuthenticationResult;

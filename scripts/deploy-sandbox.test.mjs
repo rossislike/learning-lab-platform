@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { access, readFile, stat } from "node:fs/promises";
+import { access, readFile, stat, writeFile } from "node:fs/promises";
 import test from "node:test";
 import {
   ensureSandboxRunnerSecret,
@@ -8,9 +8,23 @@ import {
   parseSandboxOutputs,
   renderBackendHcl,
   resolveBackendConfig,
+  seedSandboxCatalog,
   terraformVarArgs,
   validateSandboxOutputs,
 } from "./deploy-sandbox.mjs";
+
+function assertSingleOutputJsonFlag(args) {
+  const outputIndices = [];
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === "--output" || args[i].startsWith("--output=") || args[i] === "-o") {
+      outputIndices.push(i);
+    }
+  }
+  assert.equal(outputIndices.length, 1, `expected a single --output flag in ${JSON.stringify(args)}`);
+  const idx = outputIndices[0];
+  assert.equal(args[idx], "--output");
+  assert.equal(args[idx + 1], "json", `expected --output json in ${JSON.stringify(args)}`);
+}
 
 const sampleOutputs = {
   sandbox_name: { value: "llp-sbx-test-123456" },
@@ -191,4 +205,40 @@ test("formatMarkdownCodeCell escapes pipes, newlines, and backticks safely", () 
   assert.equal(formatMarkdownCodeCell("feat/simple"), "`feat/simple`");
   assert.equal(formatMarkdownCodeCell("feat/a|b\nc"), "`feat/a\\|b c`");
   assert.equal(formatMarkdownCodeCell("feat/`ticks`"), "`` feat/`ticks` ``");
+});
+
+test("seedSandboxCatalog passes explicit --output json, handles whitespace stdout, and cleans up temp file", async () => {
+  const outputs = parseSandboxOutputs(JSON.stringify(sampleOutputs));
+  let capturedCmd = null;
+  let capturedArgs = null;
+  let capturedOutFile = null;
+  const exec = async (cmd, args) => {
+    capturedCmd = cmd;
+    capturedArgs = args;
+    capturedOutFile = args[args.length - 1];
+    await writeFile(capturedOutFile, '{"seeded":true}\n', "utf8");
+    return { code: 0, stdout: "  \n", stderr: "" };
+  };
+
+  const response = await seedSandboxCatalog(outputs, exec);
+  assert.equal(response, '{"seeded":true}');
+  assert.equal(capturedCmd, "aws");
+  assert.ok(Array.isArray(capturedArgs));
+  assertSingleOutputJsonFlag(capturedArgs);
+  assert.equal(capturedArgs[capturedArgs.indexOf("--function-name") + 1], outputs.admin_lambda_name);
+  assert.equal(capturedArgs[capturedArgs.indexOf("--payload") + 1], JSON.stringify({ action: "seedCatalog" }));
+  await assert.rejects(access(capturedOutFile), { code: "ENOENT" });
+});
+
+test("seedSandboxCatalog fails on Lambda FunctionError and cleans up temp file", async () => {
+  const outputs = parseSandboxOutputs(JSON.stringify(sampleOutputs));
+  let capturedOutFile = null;
+  const exec = async (_cmd, args) => {
+    capturedOutFile = args[args.length - 1];
+    await writeFile(capturedOutFile, JSON.stringify({ errorMessage: "seed failed" }), "utf8");
+    return { code: 0, stdout: JSON.stringify({ StatusCode: 200, FunctionError: "Unhandled" }), stderr: "" };
+  };
+
+  await assert.rejects(seedSandboxCatalog(outputs, exec), /admin Lambda seedCatalog failed:.*"seed failed"/);
+  await assert.rejects(access(capturedOutFile), { code: "ENOENT" });
 });
