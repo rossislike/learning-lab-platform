@@ -36,7 +36,10 @@ alert_email = "you@example.com"
 # `npm run deploy:dev -- status` (looks like app/k8s-learning-llpgatew-…/…):
 # gateway_alb_arn_suffix = "app/k8s-learning-llpgatew-4b109392ce/d463566156f68d60"
 
-# GitHub OIDC subject prefix for the deploy role's trust policy. Repositories
-# with "immutable subjects" send an id-qualified form; copy it from:
+# Optional legacy app-only GitHub Actions deploy role (disabled by default;
+# Dev Deploy / Dev Destroy use infra/aws/bootstrap/dev-infra-ci instead).
+# enable_legacy_github_deploy_role = false
+# Only needed if enable_legacy_github_deploy_role = true (for Dev Deploy /
+# Dev Destroy, set github_sub_claim_prefix in infra/aws/bootstrap/dev-infra-ci/terraform.tfvars):
 #   gh api repos/rossislike/learning-lab-platform/actions/oidc/customization/sub
 # github_sub_claim_prefix = "repo:rossislike@111800579/learning-lab-platform@1335221704"

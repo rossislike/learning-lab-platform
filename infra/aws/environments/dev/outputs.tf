@@ -63,8 +63,8 @@ output "alerts_topic_arn" {
 }
 
 output "github_deploy_role_arn" {
-  description = "AWS_DEPLOY_ROLE_ARN repository variable for the GitHub Actions deploy workflow."
-  value       = module.github_deploy.role_arn
+  description = "Optional legacy app-only GitHub Actions deploy role ARN (null unless enable_legacy_github_deploy_role is true)."
+  value       = var.enable_legacy_github_deploy_role ? module.github_deploy[0].role_arn : null
 }
 
 output "api_url" {

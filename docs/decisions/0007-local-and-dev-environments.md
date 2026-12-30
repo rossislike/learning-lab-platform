@@ -39,7 +39,7 @@ plan are parked, not deleted, and are referenced by nothing.
   when `HOSTED_ENVIRONMENT=dev`.
 - There is no promotion pipeline; `main` deploys to dev *(superseded: deploys
   and teardowns moved from automatic push-to-`main` triggers to manual
-  `workflow_dispatch` GitHub Actions workflows — `Dev Deploy`, `Dev Destroy`,
-  and `deploy-dev` — run from `main`)*.
+  `workflow_dispatch` GitHub Actions workflows — `Dev Deploy` and `Dev Destroy`
+  — run from `main`)*.
 - Adding a third environment later means adding a Terraform root, a Convex
   deployment, Helm values, and an entry in `hosted-environments.json`.

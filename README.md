@@ -152,13 +152,12 @@ Every pull request and push to `main` runs lint, types, unit tests,
 Terraform/Helm checks and the session-image integration test
 (`.github/workflows/ci.yml`) with no AWS credentials. All deploys and teardowns
 are manual via GitHub Actions:
-- **`Dev Deploy`** (`.github/workflows/dev-apply.yml`) — Terraform plan/apply +
-  optional `npm run deploy:dev`
+- **`Dev Deploy`** (`.github/workflows/dev-apply.yml`) — `all` (Terraform
+  apply + full `npm run deploy:dev`), `plan-only`, `infra-only`, or a single
+  app-only step (`app-only`, `images`, `control-plane`, `chart`, `dns`,
+  `scenarios`, `frontend`, `status`)
 - **`Dev Destroy`** (`.github/workflows/dev-destroy.yml`) — `deploy:dev teardown`
   + `terraform destroy` (requires typing `DESTROY`)
-- **`deploy-dev`** (`.github/workflows/deploy-dev.yml`) — app-only redeploy
-  steps (`all`, `control-plane`, `chart`, `dns`, `scenarios`, `frontend`,
-  `status`) against an existing `dev` stack
 Details and one-time setup:
 [`docs/dev-environment.md`](docs/dev-environment.md#ci-and-manual-deploys-to-dev).
 For per-branch AWS serverless control-plane sandboxes and cloud integration

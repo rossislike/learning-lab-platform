@@ -8,7 +8,7 @@
 #      and the `learning-lab-dev-infra-ci-role-boundary` IAM permissions boundary).
 #   2. In GitHub Settings -> Environments -> `dev-infra`:
 #        - Restrict deployment branches to `main` only (REQUIRED).
-#        - Configure Required reviewers (REQUIRED / strongly recommended).
+#        - Configure Required reviewers (REQUIRED).
 #   3. Set variables on the `dev-infra` environment (or repository):
 #        AWS_DEV_INFRA_ROLE_ARN    (terraform output dev_infra_ci_role_arn)
 #        AWS_DEV_ROLE_BOUNDARY_ARN (terraform output dev_role_permissions_boundary_arn)
@@ -53,7 +53,7 @@ jobs:
     name: Dev Destroy
     needs: verify
     runs-on: ubuntu-24.04
-    # Shared concurrency group with deploy-dev.yml and dev-apply.yml so dev runs never race.
+    # Shared concurrency group with dev-apply.yml so dev runs never race.
     concurrency:
       group: deploy-dev
       cancel-in-progress: false
@@ -150,12 +150,17 @@ jobs:
         id: teardown
         if: steps.state.outputs.empty != 'true' && inputs.skip_k8s_teardown != true
         run: |
-          CLUSTER="$(terraform -chdir=infra/aws/environments/dev output -raw -no-color cluster_name 2>/dev/null || true)"
-          if [ -z "$CLUSTER" ]; then
-            CLUSTER="learning-lab-dev"
-          fi
+          OUT="$(terraform -chdir=infra/aws/environments/dev output -json -no-color 2>/dev/null || echo '{}')"
+          CLUSTER_INFO="$(node -e '
+            const out = JSON.parse(process.argv[1] || "{}");
+            const fallbackRegion = process.argv[2] || "us-east-2";
+            const cluster = (typeof out.cluster_name?.value === "string" && out.cluster_name.value.trim()) || "learning-lab-dev";
+            const region = (typeof out.aws_region?.value === "string" && out.aws_region.value.trim()) || fallbackRegion;
+            process.stdout.write(`${cluster}\t${region}`);
+          ' "$OUT" "$AWS_REGION")"
+          IFS=$'\t' read -r CLUSTER CLUSTER_REGION <<<"$CLUSTER_INFO"
           set +e
-          DESCRIBE_ERR="$(aws eks describe-cluster --name "$CLUSTER" --region "$AWS_REGION" 2>&1 >/dev/null)"
+          DESCRIBE_ERR="$(aws eks describe-cluster --name "$CLUSTER" --region "$CLUSTER_REGION" 2>&1 >/dev/null)"
           DESCRIBE_RC=$?
           set -e
           if [ "$DESCRIBE_RC" -eq 0 ]; then
@@ -166,7 +171,7 @@ jobs:
               process.stdout.write(`arn:${m[1]}:iam::${m[2]}:role/${m[3]}`);
             ')"
             set +e
-            CREATE_ERR="$(aws eks create-access-entry --cluster-name "$CLUSTER" --principal-arn "$ROLE_ARN" --type STANDARD --region "$AWS_REGION" 2>&1)"
+            CREATE_ERR="$(aws eks create-access-entry --cluster-name "$CLUSTER" --principal-arn "$ROLE_ARN" --type STANDARD --region "$CLUSTER_REGION" 2>&1)"
             CREATE_RC=$?
             set -e
             if [ "$CREATE_RC" -ne 0 ] && ! printf '%s' "$CREATE_ERR" | grep -q "ResourceInUseException"; then
@@ -178,7 +183,22 @@ jobs:
               --principal-arn "$ROLE_ARN" \
               --policy-arn "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy" \
               --access-scope type=cluster \
-              --region "$AWS_REGION" >/dev/null
+              --region "$CLUSTER_REGION" >/dev/null
+            aws eks update-kubeconfig --name "$CLUSTER" --region "$CLUSTER_REGION" --alias learning-lab-dev >/dev/null
+            READY=false
+            for attempt in $(seq 1 10); do
+              CAN_I="$(kubectl --context learning-lab-dev auth can-i get pods -n learning-lab 2>/dev/null || true)"
+              if [ "$CAN_I" = "yes" ]; then
+                READY=true
+                break
+              fi
+              echo "Waiting for EKS access policy propagation (attempt $attempt/10)..."
+              sleep 3
+            done
+            if [ "$READY" != "true" ]; then
+              echo "::error::Timed out waiting for EKS cluster-admin access propagation on '$CLUSTER' ($CLUSTER_REGION)."
+              exit 1
+            fi
             npm run deploy:dev -- teardown
             echo "ran=true" >> "$GITHUB_OUTPUT"
             echo "reason=completed" >> "$GITHUB_OUTPUT"

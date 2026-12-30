@@ -20,7 +20,7 @@ serverless control plane with Cognito sign-in
 | Sign-in | Cognito Managed Login (`terraform output cognito_domain`), required |
 | Cluster | `learning-lab-dev` (Auto Mode: `general-purpose` + `system` node pools) |
 | Scenario bundles | `s3://learning-lab-dev-bundles-<account>-us-east-2/scenarios/<slug>/bundles/sha256/<digest>.tar`, approved in the control plane |
-| Terraform | `infra/aws/environments/dev` → `modules/eks-platform`, `modules/control-plane`, `modules/github-deploy`; state key `learning-lab-platform/dev/terraform.tfstate` |
+| Terraform | `infra/aws/environments/dev` → `modules/eks-platform`, `modules/control-plane` (optional legacy `modules/github-deploy`, disabled by default); state key `learning-lab-platform/dev/terraform.tfstate` |
 
 The app and the session hosts share the site `rumothy.com`, so the gateway's
 `SameSite=Lax` `__Host-llp` cookie is sent from the app to the endpoint hosts
@@ -238,91 +238,52 @@ image is built on the runner and the agent is driven over Docker). It never
 holds AWS credentials or deploys automatically.
 
 All `dev` deployments and teardowns are triggered manually from GitHub Actions
-(*Actions → Run workflow* on `main`, gated by the `dev-infra` GitHub
-environment for Terraform lifecycle workflows and the `dev` environment for
-app-only deploys):
+(*Actions → Run workflow* on `main`, gated by the **`dev-infra`** GitHub
+environment):
 
-- **`Dev Deploy`** (`.github/workflows/dev-apply.yml`, environment `dev-infra`) —
-  Terraform `plan` / `apply` + optional `npm run deploy:dev -- all`.
-- **`Dev Destroy`** (`.github/workflows/dev-destroy.yml`, environment
-  `dev-infra`) — requires typing `DESTROY`, runs `npm run deploy:dev -- teardown`
-  then `terraform destroy`.
-- **`deploy-dev`** (`.github/workflows/deploy-dev.yml`, environment `dev`) —
-  manual app-only subcommands (`all`, `control-plane`, `chart`, `dns`,
-  `scenarios`, `frontend`, `status`) against an already-provisioned `dev` stack
-  via the read-only-state `module.github_deploy` role.
+- **`Dev Deploy`** (`.github/workflows/dev-apply.yml`) — choose `all`
+  (Terraform apply + full `npm run deploy:dev`), `plan-only` (preview
+  Terraform changes without applying), `infra-only`, or a single app-only step
+  (`app-only`, `images`, `control-plane`, `chart`, `dns`, `scenarios`,
+  `frontend`, `status`) against an already-provisioned `dev` stack. Note:
+  standalone `chart` deploys images tagged for the dispatched commit, so push
+  images for that commit first (`images`, `app-only`, or `all`).
+- **`Dev Destroy`** (`.github/workflows/dev-destroy.yml`) — requires typing
+  **`DESTROY`** in the `confirm` input, then runs `npm run deploy:dev -- teardown`
+  (uninstalls Helm, waits for the Ingress ALB to delete, removes the `*.dev`
+  CNAME) followed by `terraform destroy`.
 
 Notes:
 
 - Pull-request and push CI runs hold no secrets and no AWS role.
 - Pushes to `main` that only touch `docs/**`, top-level `*.md` or
   `infra/**/*.md` skip CI. Scenario Markdown is not skipped.
+- Both workflows share the `deploy-dev` concurrency group so deploys and
+  destroys never race.
 - The deploy job talks to the EKS API over its **public endpoint** from
   GitHub-hosted runners, whose addresses change: keep
   `cluster_endpoint_public_access_cidrs` at its default, or CI deploys fail.
-- The role's EKS access entry (cluster admin) is created by the dev apply;
-  IAM and EKS access entries are eventually consistent, so a CI run started
-  seconds after that apply can fail with `Unauthorized` — re-run it.
 - The role decrypts the state object with the state bucket's KMS key, which
   works only if that key's policy delegates to IAM (the default key policy,
   which `bootstrap/terraform-backend` uses). Check once:
   `aws kms get-key-policy --key-id <terraform_state_kms_key_arn> --policy-name default`
   shows the `arn:aws:iam::442359104502:root` statement.
 
-One-time GitHub setup (Settings → Secrets and variables → Actions, all at
-repository level, and an environment named `dev`):
-
-| kind | name | value |
-|---|---|---|
-| variable | `AWS_DEPLOY_ROLE_ARN` | `terraform output github_deploy_role_arn` |
-| secret | `RUNNER_SHARED_SECRET` | same value as `.env.dev` |
-| secret | `PREVIOUS_RUNNER_SHARED_SECRET` | only during a rotation |
-
-Before the apply, set `github_sub_claim_prefix` in `dev.tfvars` to what
-`gh api repos/<owner>/<repo>/actions/oidc/customization/sub` reports as
-`sub_claim_prefix` (GitHub's immutable subjects qualify the owner and
-repository with their ids; the trust policy accepts both forms).
-
-**Required:** in the `dev` environment set *Deployment branches and tags* to
-**Selected branches → `main`**. The AWS role trusts only the `dev`
-environment's OIDC subject (`repo:<owner/name>:environment:dev`; a job that
-names an environment never gets the branch subject), so this rule is the
-only thing that stops another branch from deploying.
-
-`deploy-dev.yml` runs manually (*Run workflow*) with one subcommand (`all`,
-`control-plane`, `chart`, `dns`, `scenarios`, `frontend`, `status`) and
-requires `AWS_DEPLOY_ROLE_ARN`; the `dev` environment branch rule applies to
-every run. `chart` on its own deploys the images already pushed to ECR for
-that commit.
-
-### Manual `dev` infrastructure deploy & destroy from GitHub Actions
-
-Two separate manual (`workflow_dispatch`) workflows manage the `infra/aws/environments/dev`
-Terraform lifecycle directly from GitHub Actions:
-
-- **`Dev Deploy`** (`.github/workflows/dev-apply.yml`) — runs `terraform plan`
-  and `terraform apply` (recommended: run with `plan_only=true` first to review
-  the plan) and optionally runs `npm run deploy:dev -- all` (`deploy_app=true`,
-  default) to bring up the full `dev` environment in one workflow run.
-- **`Dev Destroy`** (`.github/workflows/dev-destroy.yml`) — requires typing
-  **`DESTROY`** in the `confirm` input, then runs `npm run deploy:dev -- teardown`
-  (uninstalls Helm, waits for the Ingress ALB to delete, removes the `*.dev`
-  CNAME) followed by `terraform destroy`.
-
-Both workflows share the `deploy-dev` concurrency group with `deploy-dev.yml`
-and run in the dedicated **`dev-infra`** GitHub environment (separate from the
-app-only `dev` environment so `deploy-dev.yml` can never assume the stronger
-infrastructure role). In *Settings → Environments → `dev-infra`*, restrict
-deployment branches to **`main` only** and configure **Required reviewers**.
-
-One-time setup for manual `dev` infra CI:
+### One-time GitHub & AWS setup for `Dev Deploy` / `Dev Destroy`
 
 1. Apply [`infra/aws/bootstrap/dev-infra-ci`](../infra/aws/bootstrap/dev-infra-ci/README.md)
    once locally to create the `learning-lab-dev-infra-ci` OIDC role and the
    `learning-lab-dev-infra-ci-role-boundary` IAM permissions boundary (they live
    outside `environments/dev` so CI can create `dev` from scratch and destroy it
-   without destroying itself, while preventing IAM privilege escalation).
-2. Configure variables and secrets on the `dev-infra` GitHub environment (or at
+   without destroying itself, while preventing IAM privilege escalation). If
+   GitHub immutable OIDC subjects are enabled on the repository, set
+   `github_sub_claim_prefix` in
+   `infra/aws/bootstrap/dev-infra-ci/terraform.tfvars` from
+   `gh api repos/<owner>/<repo>/actions/oidc/customization/sub` before applying.
+2. In GitHub (*Settings → Environments*), create **`dev-infra`**, restrict
+   *Deployment branches and tags* to **Selected branches → `main`** (**REQUIRED**),
+   and configure **Required reviewers** (**REQUIRED**).
+3. Configure variables and secrets on the `dev-infra` environment (or at
    repository level where shared):
 
 | kind | name | value |
@@ -331,31 +292,42 @@ One-time setup for manual `dev` infra CI:
 | variable | `AWS_DEV_ROLE_BOUNDARY_ARN` | `terraform -chdir=infra/aws/bootstrap/dev-infra-ci output -raw dev_role_permissions_boundary_arn` |
 | variable | `DEV_DNS_ZONE_NAME` | existing Route 53 zone (e.g. `rumothy.com`), if it is a parent of `parent_domain` |
 | variable | `DEV_CLUSTER_ADMIN_PRINCIPAL_ARNS` | optional JSON array of extra EKS cluster-admin ARNs (e.g. your local IAM user/role) |
-| variable | `DEV_GITHUB_SUB_CLAIM_PREFIX` | optional immutable OIDC subject prefix for `module.github_deploy` |
+| variable | `DEV_GITHUB_SUB_CLAIM_PREFIX` | optional; only used if `enable_legacy_github_deploy_role = true` in `environments/dev` (does **not** configure `bootstrap/dev-infra-ci` — set `github_sub_claim_prefix` in `infra/aws/bootstrap/dev-infra-ci/terraform.tfvars` in step 1 instead) |
 | variable | `DEV_GATEWAY_ALB_ARN_SUFFIX` | optional ALB suffix from `deploy:dev status` (enables 5xx alarm) |
 | variable | `DEV_TFSTATE_REGION` | optional Terraform state bucket region override (defaults to `config/aws-terraform-backends.json`) |
 | secret | `DEV_ALERT_EMAIL` | optional SNS alarm & daily budget email (stored as a secret to keep it out of public workflow logs) |
-| secret | `RUNNER_SHARED_SECRET` | required when `deploy_app=true` |
+| secret | `RUNNER_SHARED_SECRET` | required for `all`, `app-only`, `control-plane`, `chart` |
 | secret | `PREVIOUS_RUNNER_SHARED_SECRET` | optional; only during runner secret rotation |
 
-Trigger from the **Actions** tab or with `gh` (run `plan_only=true` first to
+**Migrating from the legacy `dev` GitHub environment:** if you previously used
+the removed `deploy-dev.yml` workflow with a `dev` GitHub environment, copy any
+environment-scoped `RUNNER_SHARED_SECRET` / `PREVIOUS_RUNNER_SHARED_SECRET`
+secrets into `dev-infra` (unless they live at repository level). Keep the old
+`dev` GitHub environment branch-restricted to `main` until `environments/dev`
+has been re-applied with the default `enable_legacy_github_deploy_role = false`
+or destroyed so no legacy `learning-lab-dev-github-deploy` AWS trust policy
+remains exposed; once retired in AWS, delete the unused `dev` environment and
+`AWS_DEPLOY_ROLE_ARN` variable.
+
+Trigger from the **Actions** tab or with `gh` (run `step=plan-only` first to
 inspect the Terraform plan before applying):
 
 ```bash
 # 1. Plan only (recommended first check, no changes)
-gh workflow run dev-apply.yml --ref main -f plan_only=true
+gh workflow run dev-apply.yml --ref main -f step=plan-only
 
 # 2. Apply Terraform + deploy images, control plane, Helm chart, DNS, scenarios, and frontend
-gh workflow run dev-apply.yml --ref main
+gh workflow run dev-apply.yml --ref main -f step=all
 
-# 3. Tear down Kubernetes/ALB/CNAME and destroy all dev Terraform resources
+# 3. Quick app-only update once dev is already running (e.g. frontend or scenarios)
+gh workflow run dev-apply.yml --ref main -f step=frontend
+
+# 4. Tear down Kubernetes/ALB/CNAME and destroy all dev Terraform resources
 gh workflow run dev-destroy.yml --ref main -f confirm=DESTROY
 ```
 
 *(Note: because `dev-apply.yml` runs against an existing Route 53 zone, keep
-`create_dns_zone = false` and set `DEV_DNS_ZONE_NAME` when needed. After
-bringing `dev` up, set `AWS_DEPLOY_ROLE_ARN` to the `github_deploy_role_arn`
-output if you also want to use the app-only `deploy-dev` workflow.)*
+`create_dns_zone = false` and set `DEV_DNS_ZONE_NAME` when needed.)*
 
 ## Alarms
 
@@ -437,7 +409,7 @@ jobs -l app.kubernetes.io/name=llp-reaper` lists the reaper runs.
 
   This leaves `account-security` (CloudTrail, alarms, alert emails) and the
   state backend running. Deploys are strictly manual, so nothing redeploys
-  automatically until `Dev Deploy` or `deploy-dev` is triggered again.
+  automatically until `Dev Deploy` is triggered again.
   For a full removal see
   [Full teardown](../infra/aws/README.md#full-teardown).
 

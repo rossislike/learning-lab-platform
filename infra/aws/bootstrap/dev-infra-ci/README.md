@@ -10,18 +10,19 @@ destroying itself.
 
 ## Security requirements
 
-The role trusts **only** the repository's dedicated `dev-infra` GitHub
-environment (kept separate from the app-only `dev` environment used by
-`deploy-dev.yml`). In GitHub (*Settings → Environments → `dev-infra`*):
-1. Restrict **Deployment branches and tags** to **`main` only**.
-2. Configure **Required reviewers** so manual `Dev Deploy` and `Dev Destroy`
-   runs require explicit maintainer approval.
+The role trusts **only** the repository's `dev-infra` GitHub environment. In
+GitHub (*Settings → Environments → `dev-infra`*):
+1. Restrict **Deployment branches and tags** to **`main` only** (**REQUIRED**).
+2. Configure **Required reviewers** (**REQUIRED**) so manual `Dev Deploy` and
+   `Dev Destroy` runs require explicit maintainer approval.
 
 ## Apply once
 
 ```bash
 cp infra/aws/bootstrap/dev-infra-ci/terraform.tfvars.example infra/aws/bootstrap/dev-infra-ci/terraform.tfvars
-# Fill in terraform_state_bucket, terraform_state_kms_key_arn, and optional github_sub_claim_prefix
+# Fill in terraform_state_bucket and terraform_state_kms_key_arn.
+# If GitHub immutable OIDC subjects are enabled on the repo, also set
+# github_sub_claim_prefix (from `gh api repos/<owner>/<repo>/actions/oidc/customization/sub`).
 terraform -chdir=infra/aws/bootstrap/dev-infra-ci init
 terraform -chdir=infra/aws/bootstrap/dev-infra-ci apply
 terraform -chdir=infra/aws/bootstrap/dev-infra-ci output -raw dev_infra_ci_role_arn

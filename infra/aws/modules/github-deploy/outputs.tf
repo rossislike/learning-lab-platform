@@ -1,4 +1,4 @@
 output "role_arn" {
-  description = "Set as the AWS_DEPLOY_ROLE_ARN repository variable in GitHub."
+  description = "IAM role ARN for the optional legacy app-only GitHub Actions deploy role."
   value       = aws_iam_role.deploy.arn
 }

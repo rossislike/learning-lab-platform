@@ -10,9 +10,8 @@
 #   cleanly from GitHub Actions.
 #
 # Security boundaries & honest AWS-level scope limits:
-# - OIDC trust policy allows ONLY the repository's dedicated `dev-infra` GitHub
-#   environment (separate from the app-only `dev` environment used by
-#   `deploy-dev.yml`). REQUIRED in GitHub Settings -> Environments -> `dev-infra`:
+# - OIDC trust policy allows ONLY the repository's `dev-infra` GitHub
+#   environment. REQUIRED in GitHub Settings -> Environments -> `dev-infra`:
 #     1. Restrict deployment branches to `main` only.
 #     2. Configure Required reviewers before jobs can run.
 # - Uses AWS-managed `PowerUserAccess` (broad non-IAM AWS service access
@@ -337,7 +336,7 @@ data "aws_iam_policy_document" "dev_infra_iam" {
     }
   }
 
-  # Needed by module.github_deploy's data.aws_iam_openid_connect_provider(url=...) lookup.
+  # Needed if environments/dev enables the optional legacy module.github_deploy (data.aws_iam_openid_connect_provider lookup).
   statement {
     sid       = "ListGitHubOidcProviders"
     actions   = ["iam:ListOpenIDConnectProviders"]

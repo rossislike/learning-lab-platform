@@ -66,14 +66,20 @@ variable "gateway_alb_arn_suffix" {
   default     = null
 }
 
+variable "enable_legacy_github_deploy_role" {
+  description = "Create the optional legacy app-only GitHub Actions deploy role (trusting the `dev` GitHub environment) and its EKS cluster-admin access entry. Leave false when using the unified Dev Deploy / Dev Destroy workflows."
+  type        = bool
+  default     = false
+}
+
 variable "github_repository" {
-  description = "Repository whose `dev` GitHub environment (deployment branches: main only) deploys to dev through GitHub Actions (OIDC)."
+  description = "Repository for the optional legacy github_deploy role (used only when enable_legacy_github_deploy_role is true; its `dev` GitHub environment must restrict deployment branches to `main` only)."
   type        = string
   default     = "rossislike/learning-lab-platform"
 }
 
 # The backend this root is initialised with (config/aws-terraform-backends.json);
-# the GitHub deploy role reads the state to get the outputs.
+# used by the optional legacy github_deploy role when enabled.
 variable "terraform_state_bucket" {
   type    = string
   default = "learning-lab-platform-production-tfstate-442359104502-us-east-2"
@@ -90,7 +96,7 @@ variable "terraform_state_kms_key_arn" {
 }
 
 variable "github_sub_claim_prefix" {
-  description = "OIDC subject prefix GitHub reports for the repository (gh api repos/<owner>/<repo>/actions/oidc/customization/sub → sub_claim_prefix)."
+  description = "OIDC subject prefix for the optional legacy github_deploy role (used only when enable_legacy_github_deploy_role is true; for Dev Deploy/Dev Destroy set github_sub_claim_prefix in infra/aws/bootstrap/dev-infra-ci/terraform.tfvars)."
   type        = string
   default     = null
 }

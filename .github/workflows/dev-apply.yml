@@ -1,50 +1,59 @@
-# Manual `dev` Infrastructure & Application Deploy:
-#   Run manually from GitHub Actions (or `gh workflow run dev-apply.yml --ref main`)
-#   to plan/apply `infra/aws/environments/dev` and optionally run `npm run deploy:dev`
-#   (images -> control-plane -> chart -> dns -> scenarios -> frontend).
+# Manual `dev` Deploy (Infrastructure + App, or individual app-only steps):
+#   Run manually from GitHub Actions (`Actions -> Dev Deploy -> Run workflow`
+#   on `main`, or `gh workflow run dev-apply.yml --ref main`) to plan/apply
+#   `infra/aws/environments/dev` and/or deploy application components via
+#   `npm run deploy:dev`.
 #   Teardown lives in the separate `Dev Destroy` workflow (`dev-destroy.yml`).
 #
 # One-time setup (docs/dev-environment.md):
 #   1. Apply `infra/aws/bootstrap/dev-infra-ci` (creates `learning-lab-dev-infra-ci`
-#      and the `learning-lab-dev-infra-ci-role-boundary` IAM permissions boundary).
+#      and `learning-lab-dev-infra-ci-role-boundary`).
 #   2. In GitHub Settings -> Environments -> `dev-infra`:
 #        - Restrict deployment branches to `main` only (REQUIRED).
-#        - Configure Required reviewers (REQUIRED / strongly recommended).
-#   3. Set variables on the `dev-infra` environment (or repository):
-#        AWS_DEV_INFRA_ROLE_ARN     (terraform output dev_infra_ci_role_arn)
-#        AWS_DEV_ROLE_BOUNDARY_ARN  (terraform output dev_role_permissions_boundary_arn)
-#        DEV_DNS_ZONE_NAME          (e.g. rumothy.com; optional if zone matches parent_domain)
+#        - Configure Required reviewers (REQUIRED).
+#   3. Set variables (on `dev-infra` or repository):
+#        AWS_DEV_INFRA_ROLE_ARN           (terraform output dev_infra_ci_role_arn)
+#        AWS_DEV_ROLE_BOUNDARY_ARN        (terraform output dev_role_permissions_boundary_arn)
+#        DEV_DNS_ZONE_NAME                (e.g. rumothy.com; optional if zone matches parent_domain)
 #        DEV_CLUSTER_ADMIN_PRINCIPAL_ARNS (optional JSON array of extra EKS admin ARNs)
-#        DEV_GITHUB_SUB_CLAIM_PREFIX      (optional immutable OIDC subject prefix)
+#        DEV_GITHUB_SUB_CLAIM_PREFIX      (optional; only if enable_legacy_github_deploy_role=true;
+#                                          bootstrap role uses infra/aws/bootstrap/dev-infra-ci/terraform.tfvars)
 #        DEV_GATEWAY_ALB_ARN_SUFFIX       (optional ALB suffix after first chart install)
-#      Secrets on the `dev-infra` environment (or repository):
-#        DEV_ALERT_EMAIL            (optional; SNS alarm & daily budget recipient)
-#        RUNNER_SHARED_SECRET       (required when deploy_app is true)
-#        PREVIOUS_RUNNER_SHARED_SECRET (only during runner secret rotation)
+#        DEV_TFSTATE_REGION               (optional state bucket region override)
+#      Secrets:
+#        RUNNER_SHARED_SECRET             (required for all/app-only/control-plane/chart)
+#        PREVIOUS_RUNNER_SHARED_SECRET    (optional; only during rotation)
+#        DEV_ALERT_EMAIL                  (optional; SNS alarm & budget email)
 name: Dev Deploy
 
 on:
   workflow_dispatch:
     inputs:
-      plan_only:
-        description: "Run terraform plan only (do not apply or deploy app)"
-        type: boolean
-        required: false
-        default: false
-      deploy_app:
-        description: "Run npm run deploy:dev (images, control-plane, chart, dns, scenarios, frontend) after terraform apply"
-        type: boolean
-        required: false
-        default: true
+      step:
+        description: "What to run (`all` = Terraform apply + full app deploy; `plan-only`/`infra-only`; or one app-only step — standalone `chart` needs `images` already pushed for this commit)"
+        type: choice
+        default: all
+        options:
+          - all
+          - plan-only
+          - infra-only
+          - app-only
+          - images
+          - control-plane
+          - chart
+          - dns
+          - scenarios
+          - frontend
+          - status
 
 permissions:
   contents: read
 
 jobs:
   deploy:
-    name: Dev Deploy (${{ inputs.plan_only && 'plan only' || (inputs.deploy_app && 'infra + app' || 'infra only') }})
+    name: Dev Deploy (${{ inputs.step }})
     runs-on: ubuntu-24.04
-    # Shared concurrency group with deploy-dev.yml and dev-destroy.yml so dev runs never race.
+    # Shared concurrency group with dev-destroy.yml so dev runs never race.
     concurrency:
       group: deploy-dev
       cancel-in-progress: false
@@ -58,30 +67,38 @@ jobs:
       IMAGE_PLATFORMS: linux/amd64
       IMAGE_TAG: ${{ github.sha }}
     steps:
-      - name: Verify dev CI configuration
+      - name: Verify branch & dev CI configuration
         env:
+          GITHUB_REF: ${{ github.ref }}
           ROLE_ARN: ${{ vars.AWS_DEV_INFRA_ROLE_ARN }}
           BOUNDARY_ARN: ${{ vars.AWS_DEV_ROLE_BOUNDARY_ARN }}
-          PLAN_ONLY: ${{ inputs.plan_only }}
-          DEPLOY_APP: ${{ inputs.deploy_app }}
+          STEP: ${{ inputs.step }}
           HAS_RUNNER_SECRET: ${{ secrets.RUNNER_SHARED_SECRET != '' }}
         run: |
           if [ "$GITHUB_REF" != "refs/heads/main" ]; then
-            echo "::error::Dev Deploy must be run from refs/heads/main (got $GITHUB_REF)."
+            echo "::error::Dev Deploy must run from refs/heads/main (got $GITHUB_REF)."
             exit 1
           fi
           if [ -z "$ROLE_ARN" ]; then
-            echo "::error::AWS_DEV_INFRA_ROLE_ARN is not set. Apply infra/aws/bootstrap/dev-infra-ci and set AWS_DEV_INFRA_ROLE_ARN on the dev-infra environment (see docs/dev-environment.md)."
+            echo "::error::AWS_DEV_INFRA_ROLE_ARN is not set. Apply infra/aws/bootstrap/dev-infra-ci and set AWS_DEV_INFRA_ROLE_ARN (see docs/dev-environment.md)."
             exit 1
           fi
-          if [ -z "$BOUNDARY_ARN" ]; then
-            echo "::error::AWS_DEV_ROLE_BOUNDARY_ARN is not set. Set AWS_DEV_ROLE_BOUNDARY_ARN to the dev_role_permissions_boundary_arn output of infra/aws/bootstrap/dev-infra-ci (see docs/dev-environment.md)."
-            exit 1
-          fi
-          if [ "$PLAN_ONLY" != "true" ] && [ "$DEPLOY_APP" = "true" ] && [ "$HAS_RUNNER_SECRET" != "true" ]; then
-            echo "::error::RUNNER_SHARED_SECRET is required when deploy_app is true."
-            exit 1
-          fi
+          case "$STEP" in
+            all|infra-only|plan-only)
+              if [ -z "$BOUNDARY_ARN" ]; then
+                echo "::error::AWS_DEV_ROLE_BOUNDARY_ARN is not set. Set it from 'terraform -chdir=infra/aws/bootstrap/dev-infra-ci output -raw dev_role_permissions_boundary_arn' (see docs/dev-environment.md)."
+                exit 1
+              fi
+              ;;
+          esac
+          case "$STEP" in
+            all|app-only|control-plane|chart)
+              if [ "$HAS_RUNNER_SECRET" != "true" ]; then
+                echo "::error::RUNNER_SHARED_SECRET is required for step '$STEP'."
+                exit 1
+              fi
+              ;;
+          esac
 
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -93,8 +110,8 @@ jobs:
       - uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.AWS_DEV_INFRA_ROLE_ARN }}
-          aws-region: ${{ vars.AWS_REGION || 'us-east-2' }}
           role-duration-seconds: 7200
+          aws-region: ${{ vars.AWS_REGION || 'us-east-2' }}
 
       - uses: hashicorp/setup-terraform@v4
         with:
@@ -102,24 +119,25 @@ jobs:
           terraform_wrapper: false
 
       - uses: azure/setup-helm@v5
-        if: inputs.plan_only != true && inputs.deploy_app == true
+        if: inputs.step == 'all' || inputs.step == 'app-only' || inputs.step == 'chart' || inputs.step == 'dns' || inputs.step == 'status'
         with:
           version: v3.16.4
 
       - uses: azure/setup-kubectl@v5
-        if: inputs.plan_only != true && inputs.deploy_app == true
+        if: inputs.step == 'all' || inputs.step == 'app-only' || inputs.step == 'chart' || inputs.step == 'dns' || inputs.step == 'status'
         with:
           version: v1.34.1
 
       - uses: docker/setup-buildx-action@v4
-        if: inputs.plan_only != true && inputs.deploy_app == true
+        if: inputs.step == 'all' || inputs.step == 'app-only' || inputs.step == 'images'
 
       - name: Configure Terraform backend and dev variables
+        if: inputs.step == 'all' || inputs.step == 'plan-only' || inputs.step == 'infra-only'
         env:
           AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
           DEV_TFSTATE_BUCKET: ${{ vars.DEV_TFSTATE_BUCKET }}
-          DEV_TFSTATE_KMS_KEY_ARN: ${{ vars.DEV_TFSTATE_KMS_KEY_ARN }}
           DEV_TFSTATE_REGION: ${{ vars.DEV_TFSTATE_REGION }}
+          DEV_TFSTATE_KMS_KEY_ARN: ${{ vars.DEV_TFSTATE_KMS_KEY_ARN }}
           DEV_PARENT_DOMAIN: ${{ vars.DEV_PARENT_DOMAIN }}
           DEV_DNS_ZONE_NAME: ${{ vars.DEV_DNS_ZONE_NAME }}
           DEV_ALERT_EMAIL: ${{ secrets.DEV_ALERT_EMAIL }}
@@ -131,64 +149,115 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: node scripts/dev-ci-config.mjs
 
-      - name: Terraform Init & Validate
-        run: |
-          terraform -chdir=infra/aws/environments/dev init -input=false -no-color -lockfile=readonly -backend-config=dev.s3.tfbackend
-          terraform -chdir=infra/aws/environments/dev validate -no-color
+      - name: Configure Terraform backend (app-only)
+        if: inputs.step != 'all' && inputs.step != 'plan-only' && inputs.step != 'infra-only'
+        env:
+          AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
+          DEV_TFSTATE_BUCKET: ${{ vars.DEV_TFSTATE_BUCKET }}
+          DEV_TFSTATE_REGION: ${{ vars.DEV_TFSTATE_REGION }}
+          DEV_TFSTATE_KMS_KEY_ARN: ${{ vars.DEV_TFSTATE_KMS_KEY_ARN }}
+        run: node scripts/dev-ci-config.mjs --backend-only
 
-      - name: Terraform Plan
-        run: terraform -chdir=infra/aws/environments/dev plan -input=false -no-color -out=tfplan
+      - name: Terraform Init
+        run: terraform -chdir=infra/aws/environments/dev init -input=false -no-color -lockfile=readonly -backend-config=dev.s3.tfbackend
+
+      - name: Terraform Validate & Plan
+        if: inputs.step == 'all' || inputs.step == 'plan-only' || inputs.step == 'infra-only'
+        run: |
+          terraform -chdir=infra/aws/environments/dev validate -no-color
+          terraform -chdir=infra/aws/environments/dev plan -input=false -no-color -out=tfplan
 
       - name: Terraform Apply
-        if: inputs.plan_only != true
+        if: inputs.step == 'all' || inputs.step == 'infra-only'
         run: terraform -chdir=infra/aws/environments/dev apply -input=false -no-color tfplan
 
       - name: Clean up local plan file
         if: always()
         run: rm -f infra/aws/environments/dev/tfplan
 
-      - name: Ensure dev-infra-ci EKS cluster-admin access
-        if: inputs.plan_only != true && inputs.deploy_app == true
+      - name: Ensure CI role has EKS cluster-admin access
+        if: inputs.step == 'all' || inputs.step == 'app-only' || inputs.step == 'chart' || inputs.step == 'dns'
         run: |
-          CLUSTER="$(terraform -chdir=infra/aws/environments/dev output -raw -no-color cluster_name)"
-          ROLE_ARN="$(aws sts get-caller-identity --output json | node -e '
-            const id = JSON.parse(require("fs").readFileSync(0, "utf8"));
-            const m = id.Arn.match(/^arn:([^:]+):sts::([0-9]{12}):assumed-role\/([^/]+)\//);
-            if (!m) throw new Error(`unexpected caller identity ARN: ${id.Arn}`);
-            process.stdout.write(`arn:${m[1]}:iam::${m[2]}:role/${m[3]}`);
-          ')"
-          set +e
-          CREATE_ERR="$(aws eks create-access-entry --cluster-name "$CLUSTER" --principal-arn "$ROLE_ARN" --type STANDARD --region "$AWS_REGION" 2>&1)"
-          CREATE_RC=$?
-          set -e
-          if [ "$CREATE_RC" -ne 0 ] && ! printf '%s' "$CREATE_ERR" | grep -q "ResourceInUseException"; then
-            echo "$CREATE_ERR" >&2
-            exit "$CREATE_RC"
+          OUT="$(terraform -chdir=infra/aws/environments/dev output -json -no-color)"
+          CLUSTER_INFO="$(node -e '
+            const out = JSON.parse(process.argv[1] || "{}");
+            const cluster = typeof out.cluster_name?.value === "string" ? out.cluster_name.value.trim() : "";
+            const region = typeof out.aws_region?.value === "string" ? out.aws_region.value.trim() : "";
+            if (!cluster || !region) {
+              console.error("::error::Dev infrastructure outputs (cluster_name/aws_region) are missing from Terraform state. Run Dev Deploy with step=all or step=infra-only first.");
+              process.exit(1);
+            }
+            process.stdout.write(`${cluster}\t${region}`);
+          ' "$OUT")"
+          IFS=$'\t' read -r CLUSTER CLUSTER_REGION <<<"$CLUSTER_INFO"
+          IDENTITY="$(aws sts get-caller-identity --output json)"
+          ROLE_ARN="$(node -e '
+            const arn = JSON.parse(process.argv[1]).Arn || "";
+            const m = /^arn:([^:]+):sts::([0-9]{12}):assumed-role\/([^/]+)\//.exec(arn);
+            if (!m) throw new Error("Unexpected caller ARN: " + arn);
+            console.log(`arn:${m[1]}:iam::${m[2]}:role/${m[3]}`);
+          ' "$IDENTITY")"
+          if ! ERR="$(aws eks create-access-entry --cluster-name "$CLUSTER" --principal-arn "$ROLE_ARN" --type STANDARD --region "$CLUSTER_REGION" --output json 2>&1 >/dev/null)"; then
+            if ! printf '%s' "$ERR" | grep -q "ResourceInUseException"; then
+              echo "::error::Failed to create EKS access entry: $ERR"
+              exit 1
+            fi
           fi
           aws eks associate-access-policy \
             --cluster-name "$CLUSTER" \
             --principal-arn "$ROLE_ARN" \
             --policy-arn "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy" \
             --access-scope type=cluster \
-            --region "$AWS_REGION" >/dev/null
+            --region "$CLUSTER_REGION" \
+            --output json >/dev/null
+          aws eks update-kubeconfig --name "$CLUSTER" --region "$CLUSTER_REGION" --alias learning-lab-dev >/dev/null
+          READY=false
+          for attempt in $(seq 1 10); do
+            CAN_I="$(kubectl --context learning-lab-dev auth can-i get pods -n learning-lab 2>/dev/null || true)"
+            if [ "$CAN_I" = "yes" ]; then
+              READY=true
+              break
+            fi
+            echo "Waiting for EKS access policy propagation (attempt $attempt/10)..."
+            sleep 3
+          done
+          if [ "$READY" != "true" ]; then
+            echo "::error::Timed out waiting for EKS cluster-admin access propagation on '$CLUSTER' ($CLUSTER_REGION)."
+            exit 1
+          fi
 
-      - name: Deploy application (images -> control-plane -> chart -> dns -> scenarios -> frontend)
-        if: inputs.plan_only != true && inputs.deploy_app == true
+      - name: Deploy application (with runner secret)
+        if: inputs.step == 'all' || inputs.step == 'app-only' || inputs.step == 'control-plane' || inputs.step == 'chart'
         env:
+          STEP: ${{ inputs.step }}
           RUNNER_SHARED_SECRET: ${{ secrets.RUNNER_SHARED_SECRET }}
           PREVIOUS_RUNNER_SHARED_SECRET: ${{ secrets.PREVIOUS_RUNNER_SHARED_SECRET }}
-        run: npm run deploy:dev -- all
+        run: |
+          if [ "$STEP" = "app-only" ]; then
+            npm run deploy:dev -- all
+          else
+            npm run deploy:dev -- "$STEP"
+          fi
+
+      - name: Deploy application
+        if: inputs.step == 'images' || inputs.step == 'dns' || inputs.step == 'scenarios' || inputs.step == 'frontend' || inputs.step == 'status'
+        env:
+          STEP: ${{ inputs.step }}
+        run: npm run deploy:dev -- "$STEP"
 
       - name: Write job summary
-        if: inputs.plan_only != true
+        if: inputs.step != 'plan-only'
+        env:
+          STEP: ${{ inputs.step }}
         run: |
           OUT="$(terraform -chdir=infra/aws/environments/dev output -json -no-color)"
           node -e '
             const fs = require("fs");
             const out = JSON.parse(process.argv[1]);
+            const step = process.argv[2];
             const val = (k) => out[k]?.value ?? "(unset)";
             const lines = [
-              "### Dev Environment Deployed",
+              `### Dev Deploy (\`${step}\`)`,
               "",
               "| Resource | Value |",
               "| --- | --- |",
@@ -196,9 +265,6 @@ jobs:
               `| API URL | \`${val("api_url")}\` |`,
               `| Cognito Domain | \`${val("cognito_domain")}\` |`,
               `| EKS Cluster | \`${val("cluster_name")}\` |`,
-              `| GitHub Deploy Role ARN | \`${val("github_deploy_role_arn")}\` |`,
-              "",
-              "Set variable `AWS_DEPLOY_ROLE_ARN` on the `dev` environment (or repository) to the GitHub Deploy Role ARN above if you also want to run the manual app-only `deploy-dev` workflow.",
             ];
             fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
-          ' "$OUT"
+          ' "$OUT" "$STEP"

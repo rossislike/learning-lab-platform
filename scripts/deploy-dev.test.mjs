@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { access, readFile, stat, writeFile } from "node:fs/promises";
 import test from "node:test";
-import { buildxCacheArgs, normalizeImageTag, putRunnerSecret, redactSecrets, seedCatalogViaAdminLambda } from "./deploy-dev.mjs";
+import {
+  DEPLOY_DEV_COMMANDS,
+  assertClusterAccess,
+  buildxCacheArgs,
+  normalizeImageTag,
+  putRunnerSecret,
+  redactSecrets,
+  seedCatalogViaAdminLambda,
+} from "./deploy-dev.mjs";
 
 test("redactSecrets removes every occurrence of each secret and ignores empty ones", () => {
   const message = "npx convex env set RUNNER_SHARED_SECRET s3cr,et\\x --prod exited 1\nbad value s3cr,et\\x";
@@ -69,4 +77,30 @@ test("seedCatalogViaAdminLambda requests --output json, handles blank metadata, 
     return { stdout: JSON.stringify({ StatusCode: 200, FunctionError: "Unhandled" }) };
   };
   await assert.rejects(seedCatalogViaAdminLambda(config, execErr), /seedCatalog failed: \{"errorMessage":"boom"\}/);
+});
+
+test("assertClusterAccess passes on authorized 'yes' and fails clearly on unauthorized or auth errors", async () => {
+  const config = { outputs: { cluster_name: "learning-lab-dev" } };
+  await assertClusterAccess(config, async (command, args) => {
+    assert.equal(command, "kubectl");
+    assert.deepEqual(args, ["--context", "learning-lab-dev", "auth", "can-i", "get", "pods", "-n", "learning-lab"]);
+    return { code: 0, stdout: "yes\n", stderr: "" };
+  });
+
+  await assert.rejects(
+    assertClusterAccess(config, async () => ({ code: 1, stdout: "no\n", stderr: "" })),
+    /cannot access EKS cluster learning-lab-dev: no/,
+  );
+
+  await assert.rejects(
+    assertClusterAccess(config, async () => ({
+      code: 1,
+      stdout: "",
+      stderr: "error: You must be logged in to the server (Unauthorized)",
+    })),
+    /cannot access EKS cluster learning-lab-dev:.*Unauthorized/,
+  );
+
+  assert.ok(DEPLOY_DEV_COMMANDS.includes("all"));
+  assert.ok(DEPLOY_DEV_COMMANDS.includes("teardown"));
 });

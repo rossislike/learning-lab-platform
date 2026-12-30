@@ -375,9 +375,24 @@ async function frontend({ outputs }) {
   console.log(`[deploy-dev] frontend published: ${outputs.app_url}`);
 }
 
+export async function assertClusterAccess({ outputs }, exec = run) {
+  const { code, stdout, stderr } = await exec(
+    "kubectl",
+    ["--context", KUBE_CONTEXT, "auth", "can-i", "get", "pods", "-n", NAMESPACE],
+    { capture: true, allowFailure: true },
+  );
+  if (code !== 0 || stdout.trim() !== "yes") {
+    const detail = (stderr || stdout).trim() || "unauthorized";
+    fail(
+      `cannot access EKS cluster ${outputs.cluster_name}: ${detail} (ensure your IAM principal has EKS access, or run Dev Deploy with step=all/infra-only/chart first)`,
+    );
+  }
+}
+
 async function status(config) {
   const { outputs } = config;
   await kubeconfig(config);
+  await assertClusterAccess(config);
   await run("kubectl", ["--context", KUBE_CONTEXT, "get", "pods", "-n", NAMESPACE, "-o", "wide"], { allowFailure: true });
   await run("kubectl", ["--context", KUBE_CONTEXT, "get", "pods", "-n", SESSIONS_NAMESPACE, "-o", "wide"], { allowFailure: true });
   await run("kubectl", ["--context", KUBE_CONTEXT, "-n", NAMESPACE, "get", "ingress"], { allowFailure: true });
@@ -454,6 +469,8 @@ async function teardown(config) {
 }
 
 const COMMANDS = { images, "control-plane": controlPlane, chart, dns, scenarios, frontend, status, teardown };
+
+export const DEPLOY_DEV_COMMANDS = Object.freeze(["all", ...Object.keys(COMMANDS)]);
 
 async function main(argv) {
   const command = argv[0] ?? "all";

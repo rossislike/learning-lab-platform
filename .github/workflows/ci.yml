@@ -1,8 +1,8 @@
 # CI: every pull request and push to main runs lint, types, tests, control-plane
 # Lambda bundles, Terraform validate/test, Helm lint, and session image
 # integration tests. Deployments and teardowns are strictly manual via
-# GitHub Actions (`Dev Deploy` / `Dev Destroy` / `deploy-dev` / `Sandbox Deploy`
-# / `Sandbox Destroy`). Pull-request and push CI runs never hold AWS credentials
+# GitHub Actions (`Dev Deploy` / `Dev Destroy` / `Sandbox Deploy` /
+# `Sandbox Destroy`). Pull-request and push CI runs never hold AWS credentials
 # or deploy secrets.
 name: ci
 

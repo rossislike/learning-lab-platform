@@ -14,7 +14,7 @@ in the account, and [Bringing it back](#bringing-it-back) is the way back.
 | [`bootstrap/dev-infra-ci`](bootstrap/dev-infra-ci/README.md) | written (dev infra CI) | GitHub OIDC IAM role (`learning-lab-dev-infra-ci`) and role permissions boundary trusting the dedicated `dev-infra` GitHub environment (`main` only + Required reviewers) for manual `.github/workflows/dev-apply.yml` and `.github/workflows/dev-destroy.yml`. |
 | [`bootstrap/sandbox-ci`](bootstrap/sandbox-ci/README.md) | written (sandbox CI) | GitHub OIDC IAM role (`learning-lab-sandbox-ci`) scoped to `llp-sbx-*` resources and `sandboxes/*` state keys for `.github/workflows/sandbox-deploy.yml` and `.github/workflows/sandbox-destroy.yml`. |
 | [`account-security`](account-security/README.md) | destroyed 2026-11-23 | CloudTrail, GuardDuty, account-level metric filters and the matching CloudWatch alarms (`enable_learning_lab_alarms=true` since Phase 6). |
-| `modules/github-deploy` | written (Phase 6) | GitHub Actions deploy role for dev: ECR push, read-only Terraform state, bundle/frontend buckets, CloudFront invalidation, the `*.dev` Route 53 record, `eks:DescribeCluster` (+ a cluster-admin access entry from the dev root). Trusts only the `dev` GitHub environment (OIDC subject `…:environment:dev`; its deployment-branch rule must allow `main` only) via the account-level OIDC provider. |
+| `modules/github-deploy` | optional legacy (Phase 6, disabled by default) | Legacy app-only GitHub Actions deploy role for dev (`enable_legacy_github_deploy_role = true`): ECR push, read-only Terraform state, bundle/frontend buckets, CloudFront invalidation, the `*.dev` Route 53 record, `eks:DescribeCluster` (+ a cluster-admin access entry from the dev root). Trusts only the `dev` GitHub environment (`main` only) via the account-level OIDC provider. Unused by the unified `Dev Deploy` / `Dev Destroy` workflows, which use `bootstrap/dev-infra-ci`. |
 | `modules/eks-platform` | written (Phase 5) | VPC (2 AZ, NAT per AZ, S3 gateway endpoint), EKS Auto Mode cluster (Kubernetes 1.34, standard support only, `general-purpose` + `system` pools, control-plane logs; outputs the service CIDR for the sessions DNS egress rule), ECR repositories, ACM wildcard certificates (`us-east-2` for the ALB, `us-east-1` for CloudFront) validated in Route 53, scenario-bundle bucket, EKS Pod Identity role for the dispatcher (`s3:GetObject` on `scenarios/*/bundles/sha256/*` only), S3 + CloudFront (OAC) frontend with `app.<env>.<domain>` alias records. |
 | [`modules/control-plane`](modules/control-plane/README.md) | written (ADR 0008), not applied yet | Cognito user pool, DynamoDB table, API Gateway HTTP API, the control-plane Lambdas, AppSync Events, EventBridge Scheduler and the Secrets Manager container for the runner secret. Tested offline with `npm run infra:test`. |
 | `environments/dev` | destroyed 2026-10-30 | The single hosted root. State key `learning-lab-platform/dev/terraform.tfstate`. Deletion protection off: destroying it also deletes the Cognito accounts and all progress in DynamoDB ([why one root](../../docs/decisions/0008-aws-serverless-control-plane-and-cognito.md#trade-offs--mitigations)). `npm run infra:dev:init|plan|apply|destroy` (`create_dns_zone` needs a targeted zone apply first; run `npm run deploy:dev -- teardown` before destroy); runbook in [`docs/dev-environment.md`](../../docs/dev-environment.md). Commit its `.terraform.lock.hcl` after the first init. |
@@ -44,8 +44,9 @@ before `infra:dev:destroy`. Everything else the deploy script needs is read from
 Use an administrator identity and destroy in this order; each root's state
 lives in the bucket the last step removes.
 
-1. **GitHub**: delete the `AWS_DEPLOY_ROLE_ARN` variable first so manual
-   app-only `deploy-dev` runs cannot target partially torn-down infrastructure.
+1. **GitHub**: unset `AWS_DEV_INFRA_ROLE_ARN` on `dev-infra` to block manual
+   `Dev Deploy` runs while tearing down the account (Required reviewers only
+   pauses runs for approval rather than blocking them).
 2. **`environments/dev`**: `npm run deploy:dev -- teardown`, then
    `npm run infra:dev:destroy` ([runbook](../../docs/dev-environment.md)).
 3. **`account-security`**: see
@@ -63,9 +64,10 @@ Not removed by any of this:
 - The three KMS keys (CloudTrail, security alerts, Terraform state), until
   their 30-day deletion window ends.
 - The pre-existing `rumo-claims-trail`, which this repository never managed.
-- GitHub: the secret `RUNNER_SHARED_SECRET` and the `dev` environment, and
-  `CONVEX_DEPLOY_KEY`, which nothing uses since ADR 0008. Delete the unused
-  key; delete or rotate the other if the project is not coming back.
+- GitHub: the secret `RUNNER_SHARED_SECRET`, the `dev-infra` environment (and
+  legacy `dev` environment if previously created), and `CONVEX_DEPLOY_KEY`,
+  which nothing uses since ADR 0008. Delete the unused key; delete or rotate
+  the other if the project is not coming back.
 - What the control plane used before ADR 0008: the Convex deployment, the
   Clerk instance and its DNS records under the parent domain.
 
@@ -89,11 +91,11 @@ a key that no longer exist.
    key. Run `init` with `-reconfigure` in a root that was initialised before.
 4. Apply `account-security`, importing the GitHub OIDC provider first if it
    is still in the account ([Usage](account-security/README.md#usage)).
-5. Apply and deploy `dev` ([runbook](../../docs/dev-environment.md)).
-6. Set the `AWS_DEPLOY_ROLE_ARN` variable
-   ([GitHub setup](../../docs/dev-environment.md#ci-and-manual-deploys-to-dev)) to the
-   new `github_deploy_role_arn` output if you also plan to run the manual
-   app-only `deploy-dev` workflow.
+5. Apply `bootstrap/dev-infra-ci` once, configure the `dev-infra` GitHub
+   environment variables/secrets
+   ([GitHub setup](../../docs/dev-environment.md#ci-and-manual-deploys-to-dev)),
+   and trigger **Dev Deploy** (`dev-apply.yml`, `step=all`) — or apply and
+   deploy `dev` locally ([runbook](../../docs/dev-environment.md)).
 
 The staging and production roots, the ECS/Fargate module, the egress proxy,
 and the disposable validation root were removed on 2026-10-22 (git history up to

@@ -57,8 +57,10 @@ module "control_plane" {
   role_permissions_boundary_arn = var.role_permissions_boundary_arn
 }
 
-# CI: the GitHub Actions app-only deploy role (manual deploy-dev.yml → npm run deploy:dev).
+# Optional legacy app-only GitHub Actions deploy role (disabled by default;
+# Dev Deploy and Dev Destroy use the bootstrapped `learning-lab-dev-infra-ci` role).
 module "github_deploy" {
+  count  = var.enable_legacy_github_deploy_role ? 1 : 0
   source = "../../modules/github-deploy"
 
   name                          = local.name
@@ -79,21 +81,21 @@ module "github_deploy" {
   role_permissions_boundary_arn = var.role_permissions_boundary_arn
 }
 
-# helm/kubectl from the workflow: cluster-admin on the dev cluster.
+# helm/kubectl from the optional legacy workflow: cluster-admin on the dev cluster.
 resource "aws_eks_access_entry" "github_deploy" {
+  count         = var.enable_legacy_github_deploy_role ? 1 : 0
   cluster_name  = module.platform.cluster_name
-  principal_arn = module.github_deploy.role_arn
+  principal_arn = module.github_deploy[0].role_arn
   type          = "STANDARD"
 }
 
 resource "aws_eks_access_policy_association" "github_deploy" {
+  count         = var.enable_legacy_github_deploy_role ? 1 : 0
   cluster_name  = module.platform.cluster_name
-  principal_arn = module.github_deploy.role_arn
+  principal_arn = aws_eks_access_entry.github_deploy[0].principal_arn
   policy_arn    = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
 
   access_scope {
     type = "cluster"
   }
-
-  depends_on = [aws_eks_access_entry.github_deploy]
 }
