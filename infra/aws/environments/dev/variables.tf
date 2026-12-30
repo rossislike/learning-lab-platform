@@ -34,7 +34,7 @@ variable "create_dns_zone" {
 variable "kubernetes_version" {
   description = "EKS Kubernetes version (standard support only; see modules/eks-platform)."
   type        = string
-  default     = "1.34"
+  default     = "1.37"
 }
 
 variable "cluster_endpoint_public_access_cidrs" {

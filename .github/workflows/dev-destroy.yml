@@ -104,12 +104,12 @@ jobs:
       - uses: azure/setup-helm@v5
         if: inputs.skip_k8s_teardown != true
         with:
-          version: v3.16.4
+          version: v3.22.2
 
       - uses: azure/setup-kubectl@v5
         if: inputs.skip_k8s_teardown != true
         with:
-          version: v1.34.1
+          version: v1.37.4
 
       - name: Configure Terraform backend and dev variables
         env:

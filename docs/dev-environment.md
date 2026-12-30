@@ -65,7 +65,7 @@ idle connections for an hour (WebSocket terminals).
    (`bootstrap_cluster_creator_admin_permissions`); add others with
    `cluster_admin_principal_arns` (never the applying principal itself: a
    second access entry for it fails). The Kubernetes version defaults to
-   `1.34` with `upgrade_policy` standard support only; check
+   `1.37` with `upgrade_policy` standard support only; check
    `aws eks describe-cluster-versions` before raising it.
 
    Commit `infra/aws/environments/dev/.terraform.lock.hcl` after the first

@@ -51,9 +51,9 @@ variable "create_dns_zone" {
 }
 
 variable "kubernetes_version" {
-  description = "EKS Kubernetes version. The cluster uses standard support only (upgrade_policy), so keep this on a version in standard support; 1.34 is the newest one this module was written against (check `aws eks describe-cluster-versions` before moving to 1.35+)."
+  description = "EKS Kubernetes version. The cluster uses standard support only (upgrade_policy), so keep this on a version in standard support; 1.37 was the newest standard-support version as of 2026-12 (check `aws eks describe-cluster-versions` before moving to 1.38+)."
   type        = string
-  default     = "1.34"
+  default     = "1.37"
 }
 
 variable "cluster_endpoint_public_access_cidrs" {

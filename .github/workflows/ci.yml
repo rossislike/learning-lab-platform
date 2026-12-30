@@ -68,7 +68,7 @@ jobs:
           terraform_version: "1.14.7"
       - uses: azure/setup-helm@v5
         with:
-          version: v3.16.4
+          version: v3.22.2
       - run: terraform fmt -check -recursive infra/aws
       - name: terraform validate (every root, offline)
         run: |

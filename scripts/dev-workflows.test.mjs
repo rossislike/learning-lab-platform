@@ -172,3 +172,161 @@ test("dev-apply.yml routes tools, EKS access mutations, and secrets with least p
     assert.equal(count, expected, `step '${opt}' should execute ${expected} deploy step(s), got ${count}`);
   }
 });
+
+function extractTfVariableDefault(relPath, varName) {
+  const text = readFileSync(path.join(repoRoot, relPath), "utf8");
+  const escapedVar = varName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const blockRe = new RegExp(`^variable\\s+"${escapedVar}"\\s*\\{\\r?\\n([\\s\\S]*?)^\\}`, "m");
+  const blockMatch = text.match(blockRe);
+  assert.ok(blockMatch, `expected variable "${varName}" block in ${relPath}`);
+  const defaultMatch = blockMatch[1].match(/^\s*default\s*=\s*"([^"]+)"(?:\s*(?:#|\/\/).*)?$/m);
+  assert.ok(defaultMatch, `expected string default for variable "${varName}" in ${relPath}`);
+  return defaultMatch[1];
+}
+
+/** Extracts all raw step blocks across every job in a workflow file. */
+function extractWorkflowSteps(yamlText) {
+  const lines = yamlText.split(/\r?\n/);
+  const blocks = [];
+  let inSteps = false;
+  let current = null;
+
+  for (const line of lines) {
+    if (/^ {4}steps:\s*(?:#.*)?$/.test(line)) {
+      if (current) {
+        blocks.push(current.join("\n"));
+        current = null;
+      }
+      inSteps = true;
+      continue;
+    }
+    if (!inSteps) continue;
+
+    if (/^ {6}- /.test(line)) {
+      if (current) blocks.push(current.join("\n"));
+      current = [line];
+    } else if (/^\s*(?:#.*)?$/.test(line)) {
+      if (current) current.push(line);
+    } else if (!/^ {6}/.test(line)) {
+      if (current) {
+        blocks.push(current.join("\n"));
+        current = null;
+      }
+      inSteps = false;
+    } else if (current) {
+      current.push(line);
+    }
+  }
+  if (current) blocks.push(current.join("\n"));
+  return blocks;
+}
+
+function parseYamlScalar(rawValue) {
+  const trimmed = rawValue.trim();
+  const doubleQuoted = trimmed.match(/^"([^"]+)"(?:\s*#.*)?$/);
+  if (doubleQuoted) return doubleQuoted[1];
+  const singleQuoted = trimmed.match(/^'([^']+)'(?:\s*#.*)?$/);
+  if (singleQuoted) return singleQuoted[1];
+  const unquoted = trimmed.match(/^([^\s#]+)(?:\s*#.*)?$/);
+  return unquoted ? unquoted[1] : null;
+}
+
+function extractStepWithValue(stepRaw, inputName) {
+  const lines = stepRaw.split(/\r?\n/);
+  const escapedInput = inputName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const keyRe = new RegExp(`^${escapedInput}:\\s*(.+)$`);
+  let inWith = false;
+  let withIndent = null;
+
+  for (const line of lines) {
+    if (!inWith) {
+      if (/^(?: {6}- | {8})with:\s*(?:#.*)?$/.test(line)) {
+        inWith = true;
+      }
+      continue;
+    }
+    if (/^\s*(?:#.*)?$/.test(line)) continue;
+    const indentMatch = line.match(/^( +)/);
+    const indent = indentMatch ? indentMatch[1].length : 0;
+    if (indent <= 8) break;
+    if (withIndent === null) withIndent = indent;
+    if (indent === withIndent) {
+      const keyMatch = line.slice(withIndent).match(keyRe);
+      if (keyMatch) return parseYamlScalar(keyMatch[1]);
+    }
+  }
+  return null;
+}
+
+function extractActionVersion(yamlText, actionPrefix, workflowName) {
+  const steps = extractWorkflowSteps(yamlText);
+  const matchingSteps = steps.filter((stepRaw) => {
+    const usesMatch = stepRaw.match(/^(?: {6}- | {8})uses:\s*(.+)$/m);
+    if (!usesMatch) return false;
+    const usesValue = parseYamlScalar(usesMatch[1]);
+    return usesValue !== null && usesValue.startsWith(actionPrefix);
+  });
+  assert.equal(matchingSteps.length, 1, `expected exactly one step using ${actionPrefix} in ${workflowName}`);
+  const version = extractStepWithValue(matchingSteps[0], "version");
+  assert.ok(version, `expected pinned with.version for ${actionPrefix} in ${workflowName}`);
+  return version;
+}
+
+function parseMajorMinor(version, label) {
+  const match = version.match(/^v?(\d+)\.(\d+)(?:\.\d+)?$/);
+  assert.ok(match, `expected semver/minor version for ${label}, got ${version}`);
+  return [Number(match[1]), Number(match[2])];
+}
+
+function isVersionAtLeast([major, minor], [minMajor, minMinor]) {
+  return major > minMajor || (major === minMajor && minor >= minMinor);
+}
+
+test("EKS kubernetes_version defaults and CI kubectl/helm pins stay aligned on a supported baseline", () => {
+  const moduleVersion = extractTfVariableDefault("infra/aws/modules/eks-platform/variables.tf", "kubernetes_version");
+  const devVersion = extractTfVariableDefault("infra/aws/environments/dev/variables.tf", "kubernetes_version");
+
+  assert.match(moduleVersion, /^\d+\.\d+$/, `unexpected module kubernetes_version: ${moduleVersion}`);
+  assert.equal(devVersion, moduleVersion, "environments/dev kubernetes_version default must match modules/eks-platform");
+  assert.ok(
+    isVersionAtLeast(parseMajorMinor(moduleVersion, "EKS kubernetes_version"), [1, 37]),
+    `EKS kubernetes_version (${moduleVersion}) must be >= 1.37`,
+  );
+
+  const clusterTf = readFileSync(path.join(repoRoot, "infra/aws/modules/eks-platform/cluster.tf"), "utf8");
+  const clusterBlock = clusterTf.match(/^resource\s+"aws_eks_cluster"\s+"this"\s*\{\r?\n([\s\S]*?)^\}/m);
+  assert.ok(clusterBlock, 'expected resource "aws_eks_cluster" "this" block in infra/aws/modules/eks-platform/cluster.tf');
+  const upgradePolicy = clusterBlock[1].match(/^\s*upgrade_policy\s*\{\r?\n([\s\S]*?)^\s*\}/m);
+  assert.ok(upgradePolicy, "expected upgrade_policy block on aws_eks_cluster.this");
+  assert.match(
+    upgradePolicy[1],
+    /^\s*support_type\s*=\s*"STANDARD"(?:\s*(?:#|\/\/).*)?$/m,
+    'EKS cluster upgrade_policy must keep support_type = "STANDARD"',
+  );
+
+  const ciYml = readWorkflow("ci.yml");
+  const applyYml = readWorkflow("dev-apply.yml");
+  const destroyYml = readWorkflow("dev-destroy.yml");
+
+  const applyKubectl = extractActionVersion(applyYml, "azure/setup-kubectl@", "dev-apply.yml");
+  const destroyKubectl = extractActionVersion(destroyYml, "azure/setup-kubectl@", "dev-destroy.yml");
+  assert.equal(destroyKubectl, applyKubectl, "dev-apply.yml and dev-destroy.yml must pin the same kubectl version");
+  assert.match(applyKubectl, /^v\d+\.\d+\.\d+$/, `expected semver kubectl pin, got ${applyKubectl}`);
+  const kubectlMinor = applyKubectl.slice(1).split(".").slice(0, 2).join(".");
+  assert.equal(
+    kubectlMinor,
+    moduleVersion,
+    `CI kubectl minor (${kubectlMinor}) must match EKS kubernetes_version (${moduleVersion})`,
+  );
+
+  const ciHelm = extractActionVersion(ciYml, "azure/setup-helm@", "ci.yml");
+  const applyHelm = extractActionVersion(applyYml, "azure/setup-helm@", "dev-apply.yml");
+  const destroyHelm = extractActionVersion(destroyYml, "azure/setup-helm@", "dev-destroy.yml");
+  assert.match(ciHelm, /^v\d+\.\d+\.\d+$/, `expected semver helm pin, got ${ciHelm}`);
+  assert.ok(
+    isVersionAtLeast(parseMajorMinor(ciHelm, "CI Helm pin"), [3, 22]),
+    `CI Helm pin (${ciHelm}) must be >= v3.22.0 (or v4+) for Kubernetes 1.37+ compatibility`,
+  );
+  assert.equal(applyHelm, ciHelm, "dev-apply.yml must pin the same Helm version as ci.yml");
+  assert.equal(destroyHelm, ciHelm, "dev-destroy.yml must pin the same Helm version as ci.yml");
+});
