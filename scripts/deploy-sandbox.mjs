@@ -145,6 +145,11 @@ export function parseCliArgs(argv, env = process.env) {
   return { command, identity };
 }
 
+export function terraformColorArgs(env = process.env) {
+  const ci = String(env.CI ?? "").trim().toLowerCase();
+  return ci && ci !== "0" && ci !== "false" ? ["-no-color"] : [];
+}
+
 export function terraformVarArgs(identity, backend, env = process.env) {
   const args = [
     `-var=expected_aws_account_id=${backend.accountId}`,
@@ -176,14 +181,37 @@ async function initSandboxTerraform(identity, backend) {
     "init",
     "-reconfigure",
     "-input=false",
+    ...terraformColorArgs(),
     `-backend-config=${backendFile}`,
   ]);
   return dir;
 }
 
+export async function listManagedTerraformResources(exec = run, env = process.env) {
+  const result = await exec(
+    "terraform",
+    [`-chdir=${sandboxTerraformRoot}`, "state", "list", ...terraformColorArgs(env)],
+    { capture: true, allowFailure: true },
+  );
+  if (result.code !== 0) {
+    if (/No state file was found/i.test(result.stderr ?? "")) {
+      return [];
+    }
+    fail(`terraform state list exited ${result.code}\n${result.stderr || result.stdout}`.trim());
+  }
+  return (result.stdout ?? "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
 export async function loadSandboxOutputs({ identity, backend }) {
   await initSandboxTerraform(identity, backend);
-  const { stdout } = await run("terraform", [`-chdir=${sandboxTerraformRoot}`, "output", "-json"], { capture: true });
+  const { stdout } = await run(
+    "terraform",
+    [`-chdir=${sandboxTerraformRoot}`, "output", "-json", ...terraformColorArgs()],
+    { capture: true },
+  );
   return parseSandboxOutputs(stdout);
 }
 
@@ -294,10 +322,15 @@ async function deploy({ identity, backend }) {
     "apply",
     "-auto-approve",
     "-input=false",
+    ...terraformColorArgs(),
     ...terraformVarArgs(identity, backend),
   ]);
 
-  const { stdout: outputsJson } = await run("terraform", [`-chdir=${sandboxTerraformRoot}`, "output", "-json"], { capture: true });
+  const { stdout: outputsJson } = await run(
+    "terraform",
+    [`-chdir=${sandboxTerraformRoot}`, "output", "-json", ...terraformColorArgs()],
+    { capture: true },
+  );
   const outputs = parseSandboxOutputs(outputsJson);
   await writeFile(resolve(outDir, "outputs.json"), `${JSON.stringify(outputs, null, 2)}\n`);
 
@@ -406,11 +439,26 @@ async function destroy({ identity, backend }) {
   console.log(`[sandbox] destroying ${identity.sandboxName} (branch: ${identity.branch}, state: ${identity.stateKey})`);
   const outDir = await initSandboxTerraform(identity, backend);
 
+  const managedResources = await listManagedTerraformResources();
+  if (managedResources.length === 0) {
+    console.warn(
+      `[sandbox] warning: Terraform state for ${identity.sandboxName} is empty (no managed resources to destroy); double-check --branch/--sandbox if you expected resources`,
+    );
+    await rm(resolve(outDir, "outputs.json"), { force: true });
+    await appendStepSummary(
+      `### Sandbox Destroy (No Resources Found): ${formatMarkdownCodeCell(identity.sandboxName)}\n\n` +
+        `Branch: ${formatMarkdownCodeCell(identity.branch)} · State key: ${formatMarkdownCodeCell(identity.stateKey)}\n\n` +
+        `> **Warning:** Terraform state for ${formatMarkdownCodeCell(identity.sandboxName)} is empty (no managed resources to destroy); double-check \`--branch\`/\`--sandbox\` (or \`sandbox_name\`) if you expected resources.`,
+    );
+    return;
+  }
+
   await run("terraform", [
     `-chdir=${sandboxTerraformRoot}`,
     "destroy",
     "-auto-approve",
     "-input=false",
+    ...terraformColorArgs(),
     ...terraformVarArgs(identity, backend),
   ]);
 

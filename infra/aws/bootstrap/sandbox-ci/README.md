@@ -2,7 +2,8 @@
 
 One-time Terraform root that provisions the `learning-lab-sandbox-ci` IAM role
 and its `learning-lab-sandbox-ci-role-boundary` permissions boundary used by
-`.github/workflows/sandbox.yml` via GitHub OIDC.
+`.github/workflows/sandbox-deploy.yml` and `.github/workflows/sandbox-destroy.yml`
+via GitHub OIDC.
 
 ## Security model & scope limits
 

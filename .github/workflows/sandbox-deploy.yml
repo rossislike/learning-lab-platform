@@ -1,7 +1,8 @@
-# Branch-linked AWS Serverless Control-Plane Sandbox:
-#   Run manually from GitHub Actions (or `gh workflow run sandbox.yml --ref <branch>`)
-#   to deploy, test, inspect, or destroy a disposable AWS control-plane sandbox
-#   whose name and Terraform state key are deterministically linked to the branch.
+# Manual branch-linked AWS Serverless Control-Plane Sandbox Deploy:
+#   Run manually from GitHub Actions (or `gh workflow run sandbox-deploy.yml --ref <branch>`)
+#   to deploy, test, or inspect a disposable AWS control-plane sandbox whose name
+#   and Terraform state key are deterministically linked to the selected branch.
+#   Teardown lives in the separate `Sandbox Destroy` workflow (`sandbox-destroy.yml`).
 #
 # One-time setup (docs/sandbox-environment.md):
 #   1. Apply `infra/aws/bootstrap/sandbox-ci` (creates `learning-lab-sandbox-ci`
@@ -16,13 +17,13 @@
 #        AWS_ACCOUNT_ID, AWS_REGION, SANDBOX_TFSTATE_BUCKET, SANDBOX_TFSTATE_KMS_KEY_ARN
 #      Optional secret:
 #        SANDBOX_RUNNER_SHARED_SECRET (if unset, deploy generates & stores one in Secrets Manager)
-name: sandbox
+name: Sandbox Deploy
 
 on:
   workflow_dispatch:
     inputs:
-      action:
-        description: "Lifecycle action to run for this branch's AWS sandbox"
+      mode:
+        description: "Action to run for this branch's AWS sandbox"
         type: choice
         default: deploy-and-test
         options:
@@ -30,7 +31,6 @@ on:
           - deploy
           - test
           - status
-          - destroy
       sandbox_name:
         description: "Optional sandbox name override (defaults to a name derived from the branch)"
         type: string
@@ -38,12 +38,11 @@ on:
         default: ""
 
 permissions:
-  id-token: write
   contents: read
 
 jobs:
   resolve:
-    name: resolve sandbox identity
+    name: Resolve sandbox identity
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -67,18 +66,20 @@ jobs:
           echo "sandbox_name=$SANDBOX_NAME" >> "$GITHUB_OUTPUT"
           echo "slug=$SLUG" >> "$GITHUB_OUTPUT"
 
-  sandbox:
-    name: sandbox (${{ inputs.action }} · ${{ needs.resolve.outputs.sandbox_name }})
+  deploy:
+    name: Sandbox (${{ inputs.mode }} · ${{ needs.resolve.outputs.sandbox_name }})
     needs: resolve
     runs-on: ubuntu-24.04
-    # Serialize operations on the same canonical sandbox so apply, test, and destroy never race.
+    permissions:
+      contents: read
+      id-token: write
+    # Shared concurrency group with sandbox-destroy.yml so deploy, test, and destroy never race.
     concurrency:
       group: sandbox-${{ needs.resolve.outputs.sandbox_name }}
       cancel-in-progress: false
     timeout-minutes: 30
     environment: sandbox
     env:
-      SANDBOX_ACTION: ${{ inputs.action }}
       SANDBOX_BRANCH: ${{ github.ref_name }}
       SANDBOX_NAME_OVERRIDE: ${{ inputs.sandbox_name }}
       AWS_REGION: ${{ vars.AWS_REGION || 'us-east-2' }}
@@ -92,13 +93,13 @@ jobs:
         env:
           ROLE_ARN: ${{ vars.AWS_SANDBOX_ROLE_ARN }}
           BOUNDARY_ARN: ${{ vars.AWS_SANDBOX_ROLE_BOUNDARY_ARN }}
-          ACTION: ${{ inputs.action }}
+          MODE: ${{ inputs.mode }}
         run: |
           if [ -z "$ROLE_ARN" ]; then
             echo "::error::AWS_SANDBOX_ROLE_ARN is not set. Apply infra/aws/bootstrap/sandbox-ci and set AWS_SANDBOX_ROLE_ARN (see docs/sandbox-environment.md)."
             exit 1
           fi
-          if [ "$ACTION" = "deploy" ] || [ "$ACTION" = "deploy-and-test" ]; then
+          if [ "$MODE" = "deploy" ] || [ "$MODE" = "deploy-and-test" ]; then
             if [ -z "$BOUNDARY_ARN" ]; then
               echo "::error::AWS_SANDBOX_ROLE_BOUNDARY_ARN is not set. Set it from 'terraform -chdir=infra/aws/bootstrap/sandbox-ci output -raw sandbox_role_permissions_boundary_arn' (see docs/sandbox-environment.md)."
               exit 1
@@ -126,17 +127,13 @@ jobs:
           terraform_wrapper: false
 
       - name: Deploy branch sandbox (Terraform + Lambdas + catalog seed)
-        if: inputs.action == 'deploy' || inputs.action == 'deploy-and-test'
+        if: inputs.mode == 'deploy' || inputs.mode == 'deploy-and-test'
         run: npm run sandbox:deploy
 
       - name: Run AWS sandbox integration tests
-        if: inputs.action == 'test' || inputs.action == 'deploy-and-test'
+        if: inputs.mode == 'test' || inputs.mode == 'deploy-and-test'
         run: npm run sandbox:test
 
       - name: Inspect sandbox status
-        if: inputs.action == 'status'
+        if: inputs.mode == 'status'
         run: npm run sandbox:status
-
-      - name: Destroy branch sandbox
-        if: inputs.action == 'destroy'
-        run: npm run sandbox:destroy

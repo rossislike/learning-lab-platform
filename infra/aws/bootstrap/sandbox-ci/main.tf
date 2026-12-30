@@ -1,6 +1,7 @@
 # One-time bootstrap root: creates the GitHub Actions OIDC IAM role that
 # provisions, updates, tests, and destroys branch-linked serverless sandboxes
-# (`llp-sbx-*`) via `.github/workflows/sandbox.yml`.
+# (`llp-sbx-*`) via `.github/workflows/sandbox-deploy.yml` and
+# `.github/workflows/sandbox-destroy.yml`.
 #
 # Security boundaries & honest AWS-level scope limits:
 # - Trust policy allows ONLY the repository's `sandbox` GitHub environment

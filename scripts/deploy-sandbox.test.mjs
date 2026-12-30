@@ -4,11 +4,13 @@ import test from "node:test";
 import {
   ensureSandboxRunnerSecret,
   formatMarkdownCodeCell,
+  listManagedTerraformResources,
   parseCliArgs,
   parseSandboxOutputs,
   renderBackendHcl,
   resolveBackendConfig,
   seedSandboxCatalog,
+  terraformColorArgs,
   terraformVarArgs,
   validateSandboxOutputs,
 } from "./deploy-sandbox.mjs";
@@ -173,6 +175,59 @@ test("parseCliArgs parses commands and rejects missing flag values", () => {
   assert.throws(() => parseCliArgs(["destroy", "--sandbox"], { SANDBOX_BRANCH: "main" }), /--sandbox requires a value/);
   assert.throws(() => parseCliArgs(["status", "--branch", "--sandbox", "s1"], {}), /--branch requires a value/);
   assert.throws(() => parseCliArgs(["deploy", "--nope"], { SANDBOX_BRANCH: "main" }), /unknown argument/);
+});
+
+test("terraformColorArgs returns -no-color only when CI is enabled", () => {
+  assert.deepEqual(terraformColorArgs({}), []);
+  assert.deepEqual(terraformColorArgs({ CI: "" }), []);
+  assert.deepEqual(terraformColorArgs({ CI: "   " }), []);
+  assert.deepEqual(terraformColorArgs({ CI: "0" }), []);
+  assert.deepEqual(terraformColorArgs({ CI: "false" }), []);
+  assert.deepEqual(terraformColorArgs({ CI: "FALSE" }), []);
+  assert.deepEqual(terraformColorArgs({ CI: " False " }), []);
+  assert.deepEqual(terraformColorArgs({ CI: "true" }), ["-no-color"]);
+  assert.deepEqual(terraformColorArgs({ CI: "1" }), ["-no-color"]);
+  assert.deepEqual(terraformColorArgs({ CI: "yes" }), ["-no-color"]);
+});
+
+test("listManagedTerraformResources parses resources, handles missing/empty state, and surfaces errors", async () => {
+  const calls = [];
+  const listExec = async (cmd, args) => {
+    calls.push({ cmd, args });
+    return { code: 0, stdout: "module.control_plane.aws_dynamodb_table.main\nmodule.control_plane.aws_lambda_function.api\n", stderr: "" };
+  };
+  const resources = await listManagedTerraformResources(listExec, { CI: "true" });
+  assert.deepEqual(resources, [
+    "module.control_plane.aws_dynamodb_table.main",
+    "module.control_plane.aws_lambda_function.api",
+  ]);
+  assert.equal(calls[0].cmd, "terraform");
+  assert.ok(calls[0].args.includes("-no-color"));
+
+  const noColorCalls = [];
+  const emptyResources = await listManagedTerraformResources(
+    async (_cmd, args) => {
+      noColorCalls.push(args);
+      return { code: 0, stdout: "\n", stderr: "" };
+    },
+    { CI: "false" },
+  );
+  assert.deepEqual(emptyResources, []);
+  assert.ok(!noColorCalls[0].includes("-no-color"));
+
+  const missingStateResources = await listManagedTerraformResources(
+    async () => ({ code: 1, stdout: "", stderr: "No state file was found!\n" }),
+    {},
+  );
+  assert.deepEqual(missingStateResources, []);
+
+  await assert.rejects(
+    listManagedTerraformResources(
+      async () => ({ code: 1, stdout: "", stderr: "Error loading state: AccessDenied" }),
+      {},
+    ),
+    /AccessDenied/,
+  );
 });
 
 test("terraformVarArgs includes role_permissions_boundary_arn only when env var is set", () => {

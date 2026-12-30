@@ -157,7 +157,8 @@ The deploy runs only while the repository-level variable
 Details and the one-time repository variables/secrets:
 [`docs/dev-environment.md`](docs/dev-environment.md#ci-main-deploys-to-dev).
 For per-branch AWS serverless control-plane sandboxes and cloud integration
-tests (`.github/workflows/sandbox.yml`), see
+tests (`.github/workflows/sandbox-deploy.yml` and
+`.github/workflows/sandbox-destroy.yml`), see
 [`docs/sandbox-environment.md`](docs/sandbox-environment.md).
 
 ## Troubleshooting

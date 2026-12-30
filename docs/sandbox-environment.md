@@ -1,9 +1,9 @@
 # Branch-Linked AWS Serverless Sandboxes
 
 Each git branch can deploy an isolated, disposable AWS serverless control-plane
-sandbox (`infra/aws/environments/sandbox`) via GitHub Actions
-(`.github/workflows/sandbox.yml`) or from a laptop, and run a real AWS
-integration test suite against it.
+sandbox (`infra/aws/environments/sandbox`) via manual GitHub Actions workflows
+(`.github/workflows/sandbox-deploy.yml` and `.github/workflows/sandbox-destroy.yml`)
+or from a laptop, and run a real AWS integration test suite against it.
 
 ## What a sandbox provisions
 
@@ -93,25 +93,50 @@ npm run sandbox:name -- --json
 
 ## Running in GitHub Actions
 
-Trigger **Actions → `sandbox` → Run workflow** on any branch, or use `gh`:
+Two separate manual (`workflow_dispatch`) workflows appear in the **Actions** tab:
+- **`Sandbox Deploy`** (`.github/workflows/sandbox-deploy.yml`) — deploy, test, or inspect a branch sandbox.
+- **`Sandbox Destroy`** (`.github/workflows/sandbox-destroy.yml`) — tear down a branch sandbox (requires typing **`DESTROY`** to confirm).
+
+> **First-time GitHub registration:** GitHub Actions only registers
+> `workflow_dispatch` workflows once the workflow files exist on the default
+> branch (`main`). Once `sandbox-deploy.yml` and `sandbox-destroy.yml` are on
+> `main`, you can run them against any branch that also contains the workflow
+> files via the UI branch selector or `gh workflow run --ref <branch>` (merge
+> or rebase `main` into older branches first). To tear down a sandbox whose
+> branch is older or has already been deleted, dispatch against `main` with an
+> explicit `sandbox_name`:
+>
+> ```bash
+> gh workflow run sandbox-destroy.yml --ref main -f sandbox_name=<slug> -f confirm=DESTROY
+> ```
+
+Trigger them from the GitHub Actions UI or with `gh`:
 
 ```bash
 # Deploy (or update) this branch's sandbox and run the full integration suite
-gh workflow run sandbox.yml --ref "$(git branch --show-current)" -f action=deploy-and-test
+gh workflow run sandbox-deploy.yml --ref "$(git branch --show-current)" -f mode=deploy-and-test
+
+# Deploy only (without running integration tests)
+gh workflow run sandbox-deploy.yml --ref "$(git branch --show-current)" -f mode=deploy
 
 # Re-run only the integration tests against the already-deployed sandbox
-gh workflow run sandbox.yml --ref "$(git branch --show-current)" -f action=test
+gh workflow run sandbox-deploy.yml --ref "$(git branch --show-current)" -f mode=test
 
 # Check health, Lambda states, and SQS DLQs
-gh workflow run sandbox.yml --ref "$(git branch --show-current)" -f action=status
+gh workflow run sandbox-deploy.yml --ref "$(git branch --show-current)" -f mode=status
 
-# Tear down the branch's sandbox when finished
-gh workflow run sandbox.yml --ref "$(git branch --show-current)" -f action=destroy
+# Tear down the branch's sandbox when finished (explicit DESTROY confirmation required)
+gh workflow run sandbox-destroy.yml --ref "$(git branch --show-current)" -f confirm=DESTROY
 ```
 
 Pass `-f sandbox_name=<slug>` to target an explicit sandbox name instead of
-deriving it from the branch. Sandboxes stay running after `deploy` or
-`deploy-and-test` until you run `destroy`.
+deriving it from the branch (useful with `--ref main` when tearing down a
+sandbox for an older or already-deleted branch). Sandboxes stay running after
+`Sandbox Deploy` until you run `Sandbox Destroy`. Both workflows share the same
+per-sandbox concurrency group (`cancel-in-progress: false`) so deploy and
+destroy never race; per GitHub Actions concurrency semantics, each sandbox
+allows at most one running job and one pending job (queuing another run while
+one is already pending supersedes the earlier pending run).
 
 ## Running locally (end-to-end with `kind` + TLS proxy + Vite)
 

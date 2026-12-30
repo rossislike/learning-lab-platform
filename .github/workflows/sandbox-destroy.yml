@@ -1,0 +1,120 @@
+# Manual branch-linked AWS Serverless Control-Plane Sandbox Destroy:
+#   Run manually from GitHub Actions (or `gh workflow run sandbox-destroy.yml --ref <branch> -f confirm=DESTROY`)
+#   to tear down the AWS sandbox linked to the selected branch (or an explicit
+#   `sandbox_name` override). Requires typing `DESTROY` as an explicit safeguard.
+#
+# One-time setup (docs/sandbox-environment.md):
+#   Configure the `sandbox` GitHub Actions environment with **Required reviewers**
+#   and set `AWS_SANDBOX_ROLE_ARN` (same environment and variables used by
+#   `sandbox-deploy.yml`).
+name: Sandbox Destroy
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Type DESTROY to confirm sandbox teardown"
+        required: true
+        type: string
+      sandbox_name:
+        description: "Optional sandbox name override (defaults to a name derived from the branch)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    name: Verify confirmation & resolve sandbox
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      sandbox_name: ${{ steps.identity.outputs.sandbox_name }}
+      slug: ${{ steps.identity.outputs.slug }}
+    steps:
+      - name: Verify confirmation
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [ "$CONFIRM" != "DESTROY" ]; then
+            echo "::error::Confirmation failed. You must type DESTROY to proceed."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - id: identity
+        name: Derive canonical sandbox name
+        env:
+          SANDBOX_BRANCH: ${{ github.ref_name }}
+          SANDBOX_NAME_OVERRIDE: ${{ inputs.sandbox_name }}
+        run: |
+          JSON="$(node scripts/sandbox-name.mjs --json)"
+          echo "$JSON"
+          SANDBOX_NAME="$(node -e 'console.log(JSON.parse(process.argv[1]).sandboxName)' "$JSON")"
+          SLUG="$(node -e 'console.log(JSON.parse(process.argv[1]).slug)' "$JSON")"
+          echo "sandbox_name=$SANDBOX_NAME" >> "$GITHUB_OUTPUT"
+          echo "slug=$SLUG" >> "$GITHUB_OUTPUT"
+
+  destroy:
+    name: Destroy sandbox (${{ needs.resolve.outputs.sandbox_name }})
+    needs: resolve
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    # Shared concurrency group with sandbox-deploy.yml so deploy, test, and destroy never race.
+    concurrency:
+      group: sandbox-${{ needs.resolve.outputs.sandbox_name }}
+      cancel-in-progress: false
+    timeout-minutes: 30
+    environment: sandbox
+    env:
+      SANDBOX_BRANCH: ${{ github.ref_name }}
+      SANDBOX_NAME_OVERRIDE: ${{ inputs.sandbox_name }}
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-2' }}
+      AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
+      SANDBOX_TFSTATE_BUCKET: ${{ vars.SANDBOX_TFSTATE_BUCKET }}
+      SANDBOX_TFSTATE_KMS_KEY_ARN: ${{ vars.SANDBOX_TFSTATE_KMS_KEY_ARN }}
+      SANDBOX_ROLE_PERMISSIONS_BOUNDARY_ARN: ${{ vars.AWS_SANDBOX_ROLE_BOUNDARY_ARN }}
+    steps:
+      - name: Verify confirmation & AWS role
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+          ROLE_ARN: ${{ vars.AWS_SANDBOX_ROLE_ARN }}
+        run: |
+          if [ "$CONFIRM" != "DESTROY" ]; then
+            echo "::error::Confirmation failed. You must type DESTROY to proceed."
+            exit 1
+          fi
+          if [ -z "$ROLE_ARN" ]; then
+            echo "::error::AWS_SANDBOX_ROLE_ARN is not set. Apply infra/aws/bootstrap/sandbox-ci and set AWS_SANDBOX_ROLE_ARN (see docs/sandbox-environment.md)."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+
+      - name: Resolve branch sandbox identity
+        run: node scripts/sandbox-name.mjs --json
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_SANDBOX_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-2' }}
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "1.14.7"
+          terraform_wrapper: false
+
+      - name: Destroy branch sandbox
+        run: npm run sandbox:destroy
