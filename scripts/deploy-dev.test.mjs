@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { access, readFile, stat } from "node:fs/promises";
+import { access, readFile, stat, writeFile } from "node:fs/promises";
 import test from "node:test";
-import { buildxCacheArgs, normalizeImageTag, putRunnerSecret, redactSecrets } from "./deploy-dev.mjs";
+import { buildxCacheArgs, normalizeImageTag, putRunnerSecret, redactSecrets, seedCatalogViaAdminLambda } from "./deploy-dev.mjs";
 
 test("redactSecrets removes every occurrence of each secret and ignores empty ones", () => {
   const message = "npx convex env set RUNNER_SHARED_SECRET s3cr,et\\x --prod exited 1\nbad value s3cr,et\\x";
@@ -46,4 +46,27 @@ test("the runner secret reaches the AWS CLI through a private file that is remov
     else await putRunnerSecret(config, exec);
     await assert.rejects(access(file), { code: "ENOENT" });
   }
+});
+
+test("seedCatalogViaAdminLambda requests --output json, handles blank metadata, and surfaces FunctionError", async () => {
+  const config = { outputs: { admin_lambda_name: "llp-admin", aws_region: "us-east-2" } };
+  const calls = [];
+  const execOk = async (command, args) => {
+    calls.push([command, ...args]);
+    const outFile = args[args.length - 1];
+    await writeFile(outFile, JSON.stringify({ seeded: 3 }));
+    return { stdout: "   \n" };
+  };
+  const result = await seedCatalogViaAdminLambda(config, execOk);
+  assert.equal(result, '{"seeded":3}');
+  assert.equal(calls.length, 1);
+  const idx = calls[0].indexOf("--output");
+  assert.ok(idx > 0 && calls[0][idx + 1] === "json", "must pass --output json to aws lambda invoke");
+
+  const execErr = async (_command, args) => {
+    const outFile = args[args.length - 1];
+    await writeFile(outFile, '{"errorMessage":"boom"}');
+    return { stdout: JSON.stringify({ StatusCode: 200, FunctionError: "Unhandled" }) };
+  };
+  await assert.rejects(seedCatalogViaAdminLambda(config, execErr), /seedCatalog failed: \{"errorMessage":"boom"\}/);
 });

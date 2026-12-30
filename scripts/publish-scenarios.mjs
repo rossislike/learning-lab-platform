@@ -125,19 +125,20 @@ async function putObject(bucket, key, region, body, contentType) {
   return "uploaded";
 }
 
-async function approveViaAdminLambda(adminLambda, region, approval) {
+export async function approveViaAdminLambda(adminLambda, region, approval, exec = run) {
   const dir = await mkdtemp(join(tmpdir(), "llp-approve-"));
   const outFile = join(dir, "response.json");
   try {
-    const { stdout } = await run("aws", [
+    const { stdout } = await exec("aws", [
       "lambda", "invoke",
       "--function-name", adminLambda,
       "--region", region,
       "--cli-binary-format", "raw-in-base64-out",
       "--payload", JSON.stringify({ action: "approveArtifact", args: approval }),
+      "--output", "json",
       outFile,
     ]);
-    const meta = JSON.parse(stdout || "{}");
+    const meta = JSON.parse((stdout ?? "").trim() || "{}");
     const responseText = await readFile(outFile, "utf8");
     if (meta.FunctionError) {
       throw new Error(`admin Lambda approveArtifact failed: ${responseText}`);

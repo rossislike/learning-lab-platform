@@ -94,3 +94,14 @@ variable "github_sub_claim_prefix" {
   type        = string
   default     = null
 }
+
+variable "role_permissions_boundary_arn" {
+  description = "Optional IAM permissions boundary ARN attached to every learning-lab-dev-* IAM role (required when applied via Dev Deploy CI)."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.role_permissions_boundary_arn == null || can(regex("^arn:[a-z-]+:iam::[0-9]{12}:policy/[A-Za-z0-9+=,.@_/-]+$", var.role_permissions_boundary_arn))
+    error_message = "role_permissions_boundary_arn must be null or a valid IAM policy ARN without wildcards."
+  }
+}

@@ -88,3 +88,14 @@ variable "runner_secret_arn" {
   type        = string
   default     = null
 }
+
+variable "role_permissions_boundary_arn" {
+  description = "Optional IAM permissions boundary ARN attached to the GitHub deploy IAM role."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.role_permissions_boundary_arn == null || can(regex("^arn:[a-z-]+:iam::[0-9]{12}:policy/[A-Za-z0-9+=,.@_/-]+$", var.role_permissions_boundary_arn))
+    error_message = "role_permissions_boundary_arn must be null or a valid IAM policy ARN without wildcards."
+  }
+}

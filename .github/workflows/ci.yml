@@ -1,9 +1,9 @@
-# CI: every pull request and push runs lint, types, tests, control-plane bundle,
-# Terraform validate/test, Helm lint, and session image integration tests. A push
-# to main that passes them deploys to dev (ADR 0007: main deploys to dev) when
-# the repository variable AWS_DEPLOY_ROLE_ARN is set.
-# Pull-request runs never see an AWS role or a secret: those are only used by
-# deploy-dev.yml, which runs in the `dev` environment.
+# CI: every pull request and push to main runs lint, types, tests, control-plane
+# Lambda bundles, Terraform validate/test, Helm lint, and session image
+# integration tests. Deployments and teardowns are strictly manual via
+# GitHub Actions (`Dev Deploy` / `Dev Destroy` / `deploy-dev` / `Sandbox Deploy`
+# / `Sandbox Destroy`). Pull-request and push CI runs never hold AWS credentials
+# or deploy secrets.
 name: ci
 
 on:
@@ -72,7 +72,7 @@ jobs:
       - run: terraform fmt -check -recursive infra/aws
       - name: terraform validate (every root, offline)
         run: |
-          for root in infra/aws/bootstrap/terraform-backend infra/aws/bootstrap/sandbox-ci infra/aws/account-security infra/aws/environments/dev infra/aws/environments/sandbox; do
+          for root in infra/aws/bootstrap/terraform-backend infra/aws/bootstrap/sandbox-ci infra/aws/bootstrap/dev-infra-ci infra/aws/account-security infra/aws/environments/dev infra/aws/environments/sandbox; do
             terraform -chdir="$root" init -backend=false -input=false >/dev/null
             terraform -chdir="$root" validate
           done
@@ -121,20 +121,3 @@ jobs:
         run: npm run agent:integration -- --scenario bf-05-service-wont-start
       - name: Drive the agent (react scenario, editor + preview)
         run: npm run agent:integration -- --scenario welcome-message
-
-  deploy-dev:
-    name: deploy to dev
-    # vars.AWS_DEPLOY_ROLE_ARN is the "dev exists" switch: it is unset while
-    # the dev environment is torn down (infra/aws/README.md), so a push to
-    # main runs the checks and skips the deploy instead of failing it. It has
-    # to be a repository (or organization) variable: this job names no
-    # environment, so a variable set on the `dev` environment is not seen here.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AWS_DEPLOY_ROLE_ARN != ''
-    needs: [checks, infra, session-image]
-    # A called workflow can only get the permissions its caller grants; the
-    # workflow-level default above is contents: read.
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/deploy-dev.yml
-    secrets: inherit

@@ -120,3 +120,14 @@ variable "gateway_alb_arn_suffix" {
   type        = string
   default     = null
 }
+
+variable "role_permissions_boundary_arn" {
+  description = "Optional IAM permissions boundary ARN attached to EKS cluster, node, and dispatcher IAM roles."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.role_permissions_boundary_arn == null || can(regex("^arn:[a-z-]+:iam::[0-9]{12}:policy/[A-Za-z0-9+=,.@_/-]+$", var.role_permissions_boundary_arn))
+    error_message = "role_permissions_boundary_arn must be null or a valid IAM policy ARN without wildcards."
+  }
+}

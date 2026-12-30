@@ -22,9 +22,9 @@ dns_zone_name           = "rumothy.com" # the account's public zone (aws route53
 # cluster_admin_principal_arns = ["arn:aws:iam::442359104502:user/you"]
 
 # Narrow the public EKS API endpoint to the operator's addresses. Careful:
-# the CI deploy job (GitHub-hosted runners, changing IPs) talks to this
-# endpoint too, so narrowing it breaks `main` → dev deploys unless you use
-# self-hosted runners with known addresses.
+# manual GitHub Actions deploys (GitHub-hosted runners, changing IPs) talk to
+# this endpoint too, so narrowing it breaks GitHub Actions deploys unless you
+# use self-hosted runners with known addresses.
 # cluster_endpoint_public_access_cidrs = ["203.0.113.4/32"]
 
 # Required for paging: alarms and the daily budget notify the alerts topic and

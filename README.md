@@ -8,7 +8,8 @@ session is a Kubernetes pod — `kind` locally, EKS in `dev`.
 
 > **Status (2026-12-25):** the redesign (phases 0–6) is complete and runs locally
 > on `kind`. The AWS `dev` environment is deliberately torn down; pushes to
-> `main` run the checks and skip the deploy until it is
+> `main` run CI checks only, and `dev` deploys/teardowns are triggered manually
+> via GitHub Actions once it is
 > [brought back](infra/aws/README.md#bringing-it-back). See
 > [`ROADMAP.md`](ROADMAP.md) for the status board and
 > [`docs/2026-10-22/redesign-plan.md`](docs/2026-10-22/redesign-plan.md) for
@@ -147,15 +148,19 @@ Scenario authoring: [`docs/scenario-authoring.md`](docs/scenario-authoring.md).
 
 ## CI and deploys
 
-Every pull request runs lint, types, unit tests, Terraform/Helm checks and the
-session-image integration test (`.github/workflows/ci.yml`). A push to `main`
-that passes deploys to dev (`deploy-dev.yml` → `npm run deploy:dev`) through a
-GitHub OIDC role; infrastructure (`npm run infra:dev:apply`) stays manual.
-The deploy runs only while the repository-level variable
-`AWS_DEPLOY_ROLE_ARN` is set; a skipped "deploy to dev" job means it is unset
-(as it is while dev is torn down).
-Details and the one-time repository variables/secrets:
-[`docs/dev-environment.md`](docs/dev-environment.md#ci-main-deploys-to-dev).
+Every pull request and push to `main` runs lint, types, unit tests,
+Terraform/Helm checks and the session-image integration test
+(`.github/workflows/ci.yml`) with no AWS credentials. All deploys and teardowns
+are manual via GitHub Actions:
+- **`Dev Deploy`** (`.github/workflows/dev-apply.yml`) — Terraform plan/apply +
+  optional `npm run deploy:dev`
+- **`Dev Destroy`** (`.github/workflows/dev-destroy.yml`) — `deploy:dev teardown`
+  + `terraform destroy` (requires typing `DESTROY`)
+- **`deploy-dev`** (`.github/workflows/deploy-dev.yml`) — app-only redeploy
+  steps (`all`, `control-plane`, `chart`, `dns`, `scenarios`, `frontend`,
+  `status`) against an existing `dev` stack
+Details and one-time setup:
+[`docs/dev-environment.md`](docs/dev-environment.md#ci-and-manual-deploys-to-dev).
 For per-branch AWS serverless control-plane sandboxes and cloud integration
 tests (`.github/workflows/sandbox-deploy.yml` and
 `.github/workflows/sandbox-destroy.yml`), see

@@ -70,8 +70,10 @@ function run(command, args, { capture = false, env, cwd = projectRoot, allowFail
 
 const sleep = (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
 
-async function settings() {
-  const outputs = await readDevOutputs();
+export const TEARDOWN_REQUIRED_OUTPUTS = ["cluster_name", "aws_region"];
+
+async function settings({ required } = {}) {
+  const outputs = await readDevOutputs(required ? { required } : {});
   const value = async (name) => process.env[name] ?? (await readEnvLocalValue(name, envDevUrl));
   return {
     outputs,
@@ -221,6 +223,32 @@ export async function putRunnerSecret({ outputs, runnerSecret, previousRunnerSec
   );
 }
 
+export async function seedCatalogViaAdminLambda({ outputs }, exec = run) {
+  const dir = await mkdtemp(join(tmpdir(), "llp-seed-"));
+  const outFile = join(dir, "seed.json");
+  try {
+    const { stdout } = await exec(
+      "aws",
+      [
+        "lambda", "invoke",
+        "--function-name", outputs.admin_lambda_name,
+        "--region", outputs.aws_region,
+        "--cli-binary-format", "raw-in-base64-out",
+        "--payload", JSON.stringify({ action: "seedCatalog" }),
+        "--output", "json",
+        outFile,
+      ],
+      { capture: true },
+    );
+    const meta = JSON.parse((stdout ?? "").trim() || "{}");
+    const responseText = await readFile(outFile, "utf8");
+    if (meta.FunctionError) fail(`admin Lambda seedCatalog failed: ${responseText}`);
+    return responseText.trim();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 async function controlPlane(config) {
   requireRunnerSecret(config);
   const { outputs } = config;
@@ -255,28 +283,8 @@ async function controlPlane(config) {
   }
 
   // 4. Seed the scenario catalog via the IAM-only admin Lambda
-  const dir = await mkdtemp(join(tmpdir(), "llp-seed-"));
-  const outFile = join(dir, "seed.json");
-  try {
-    const { stdout } = await run(
-      "aws",
-      [
-        "lambda", "invoke",
-        "--function-name", outputs.admin_lambda_name,
-        "--region", region,
-        "--cli-binary-format", "raw-in-base64-out",
-        "--payload", JSON.stringify({ action: "seedCatalog" }),
-        outFile,
-      ],
-      { capture: true },
-    );
-    const meta = JSON.parse(stdout || "{}");
-    const responseText = await readFile(outFile, "utf8");
-    if (meta.FunctionError) fail(`admin Lambda seedCatalog failed: ${responseText}`);
-    console.log(`[deploy-dev] control-plane deployed and seeded: ${responseText.trim()}`);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
+  const seedResponse = await seedCatalogViaAdminLambda(config);
+  console.log(`[deploy-dev] control-plane deployed and seeded: ${seedResponse}`);
 }
 
 async function chart(config) {
@@ -423,20 +431,24 @@ async function teardown(config) {
   );
   if (!albsGone) fail("a k8s-* load balancer is still present after 5 min");
 
-  const name = wildcardRecordName(outputs);
-  const { stdout } = await run(
-    "aws",
-    ["route53", "list-resource-record-sets", "--hosted-zone-id", outputs.dns_zone_id, "--start-record-name", name, "--start-record-type", "CNAME", "--max-items", "1", "--output", "json"],
-    { capture: true },
-  );
-  const record = JSON.parse(stdout).ResourceRecordSets?.[0];
-  const normalized = record?.Name?.replace(/^\\052/, "*");
-  if (record && normalized === name && record.Type === "CNAME") {
-    const change = { Comment: "learning-lab dev teardown (scripts/deploy-dev.mjs)", Changes: [{ Action: "DELETE", ResourceRecordSet: record }] };
-    await run("aws", ["route53", "change-resource-record-sets", "--hosted-zone-id", outputs.dns_zone_id, "--change-batch", JSON.stringify(change)], { capture: true });
-    console.log(`[deploy-dev] deleted ${name.slice(0, -1)} CNAME`);
+  if (outputs.dns_zone_id && outputs.environment_domain) {
+    const name = wildcardRecordName(outputs);
+    const { stdout } = await run(
+      "aws",
+      ["route53", "list-resource-record-sets", "--hosted-zone-id", outputs.dns_zone_id, "--start-record-name", name, "--start-record-type", "CNAME", "--max-items", "1", "--output", "json"],
+      { capture: true },
+    );
+    const record = JSON.parse(stdout).ResourceRecordSets?.[0];
+    const normalized = record?.Name?.replace(/^\\052/, "*");
+    if (record && normalized === name && record.Type === "CNAME") {
+      const change = { Comment: "learning-lab dev teardown (scripts/deploy-dev.mjs)", Changes: [{ Action: "DELETE", ResourceRecordSet: record }] };
+      await run("aws", ["route53", "change-resource-record-sets", "--hosted-zone-id", outputs.dns_zone_id, "--change-batch", JSON.stringify(change)], { capture: true });
+      console.log(`[deploy-dev] deleted ${name.slice(0, -1)} CNAME`);
+    } else {
+      console.log(`[deploy-dev] no ${name.slice(0, -1)} CNAME to delete`);
+    }
   } else {
-    console.log(`[deploy-dev] no ${name.slice(0, -1)} CNAME to delete`);
+    console.log("[deploy-dev] skipping wildcard CNAME cleanup (dns_zone_id or environment_domain not present in Terraform outputs)");
   }
   console.log("[deploy-dev] cluster workloads removed; now run: npm run infra:dev:destroy");
 }
@@ -446,7 +458,7 @@ const COMMANDS = { images, "control-plane": controlPlane, chart, dns, scenarios,
 async function main(argv) {
   const command = argv[0] ?? "all";
   if (command !== "all" && !COMMANDS[command]) fail(`unknown command ${command} (all|${Object.keys(COMMANDS).join("|")})`);
-  const config = await settings();
+  const config = await settings({ required: command === "teardown" ? TEARDOWN_REQUIRED_OUTPUTS : undefined });
   if (command !== "all") return COMMANDS[command](config);
   requireRunnerSecret(config);
   await images(config);

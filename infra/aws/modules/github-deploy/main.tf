@@ -52,6 +52,7 @@ resource "aws_iam_role" "deploy" {
   name                 = "${var.name}-github-deploy"
   assume_role_policy   = data.aws_iam_policy_document.assume.json
   max_session_duration = 3600
+  permissions_boundary = var.role_permissions_boundary_arn
 }
 
 data "aws_iam_policy_document" "deploy" {

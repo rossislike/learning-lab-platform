@@ -11,6 +11,7 @@ in the account, and [Bringing it back](#bringing-it-back) is the way back.
 | Root / module | Status | Purpose |
 |---|---|---|
 | [`bootstrap/terraform-backend`](bootstrap/terraform-backend/README.md) | destroyed 2026-11-23 | Private, versioned, KMS-encrypted state bucket with native S3 locking. State keys are listed in [`config/aws-terraform-backends.json`](../../config/aws-terraform-backends.json). |
+| [`bootstrap/dev-infra-ci`](bootstrap/dev-infra-ci/README.md) | written (dev infra CI) | GitHub OIDC IAM role (`learning-lab-dev-infra-ci`) and role permissions boundary trusting the dedicated `dev-infra` GitHub environment (`main` only + Required reviewers) for manual `.github/workflows/dev-apply.yml` and `.github/workflows/dev-destroy.yml`. |
 | [`bootstrap/sandbox-ci`](bootstrap/sandbox-ci/README.md) | written (sandbox CI) | GitHub OIDC IAM role (`learning-lab-sandbox-ci`) scoped to `llp-sbx-*` resources and `sandboxes/*` state keys for `.github/workflows/sandbox-deploy.yml` and `.github/workflows/sandbox-destroy.yml`. |
 | [`account-security`](account-security/README.md) | destroyed 2026-11-23 | CloudTrail, GuardDuty, account-level metric filters and the matching CloudWatch alarms (`enable_learning_lab_alarms=true` since Phase 6). |
 | `modules/github-deploy` | written (Phase 6) | GitHub Actions deploy role for dev: ECR push, read-only Terraform state, bundle/frontend buckets, CloudFront invalidation, the `*.dev` Route 53 record, `eks:DescribeCluster` (+ a cluster-admin access entry from the dev root). Trusts only the `dev` GitHub environment (OIDC subject `…:environment:dev`; its deployment-branch rule must allow `main` only) via the account-level OIDC provider. |
@@ -43,9 +44,8 @@ before `infra:dev:destroy`. Everything else the deploy script needs is read from
 Use an administrator identity and destroy in this order; each root's state
 lives in the bucket the last step removes.
 
-1. **GitHub**: delete the repository variable `AWS_DEPLOY_ROLE_ARN` first.
-   CI skips the deploy job while it is unset, so a push to `main` in the
-   middle of the teardown cannot deploy against missing infrastructure.
+1. **GitHub**: delete the `AWS_DEPLOY_ROLE_ARN` variable first so manual
+   app-only `deploy-dev` runs cannot target partially torn-down infrastructure.
 2. **`environments/dev`**: `npm run deploy:dev -- teardown`, then
    `npm run infra:dev:destroy` ([runbook](../../docs/dev-environment.md)).
 3. **`account-security`**: see
@@ -90,10 +90,10 @@ a key that no longer exist.
 4. Apply `account-security`, importing the GitHub OIDC provider first if it
    is still in the account ([Usage](account-security/README.md#usage)).
 5. Apply and deploy `dev` ([runbook](../../docs/dev-environment.md)).
-6. Set the repository variable `AWS_DEPLOY_ROLE_ARN`
-   ([GitHub setup](../../docs/dev-environment.md#ci-main-deploys-to-dev)) to the
-   new `github_deploy_role_arn` output. It was not set as of 2026-11-23, and CI
-   only deploys once it is back.
+6. Set the `AWS_DEPLOY_ROLE_ARN` variable
+   ([GitHub setup](../../docs/dev-environment.md#ci-and-manual-deploys-to-dev)) to the
+   new `github_deploy_role_arn` output if you also plan to run the manual
+   app-only `deploy-dev` workflow.
 
 The staging and production roots, the ECS/Fargate module, the egress proxy,
 and the disposable validation root were removed on 2026-10-22 (git history up to

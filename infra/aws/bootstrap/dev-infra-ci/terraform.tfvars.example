@@ -1,0 +1,14 @@
+expected_aws_account_id     = "442359104502"
+aws_region                  = "us-east-2"
+github_repository           = "rossislike/learning-lab-platform"
+github_environment          = "dev-infra"
+terraform_state_bucket      = "learning-lab-platform-production-tfstate-442359104502-us-east-2"
+terraform_state_key         = "learning-lab-platform/dev/terraform.tfstate"
+terraform_state_kms_key_arn = "arn:aws:kms:us-east-2:442359104502:key/REPLACE-WITH-STATE-KMS-KEY-ID"
+
+# Set if GitHub immutable OIDC subjects are enabled on the repo:
+#   gh api repos/rossislike/learning-lab-platform/actions/oidc/customization/sub
+# github_sub_claim_prefix = "repo:rossislike@111800579/learning-lab-platform@1335221704"
+
+# Set true only if token.actions.githubusercontent.com is not yet an OIDC provider in AWS:
+# create_github_oidc_provider = true

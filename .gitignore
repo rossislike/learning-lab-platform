@@ -18,6 +18,7 @@ infra/aws/bootstrap/terraform-backend/bootstrap.s3.tfbackend
 infra/aws/bootstrap/terraform-backend/backend.tf
 infra/aws/bootstrap/terraform-backend/terraform.tfvars
 infra/aws/bootstrap/sandbox-ci/terraform.tfvars
+infra/aws/bootstrap/dev-infra-ci/terraform.tfvars
 infra/aws/account-security/account-security.s3.tfbackend
 infra/aws/account-security/terraform.tfvars
 infra/aws/environments/dev/dev.s3.tfbackend

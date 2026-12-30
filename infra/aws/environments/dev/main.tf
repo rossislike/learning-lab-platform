@@ -41,6 +41,7 @@ module "platform" {
   gateway_alb_arn_suffix       = var.gateway_alb_arn_suffix
 
   cluster_endpoint_public_access_cidrs = var.cluster_endpoint_public_access_cidrs
+  role_permissions_boundary_arn        = var.role_permissions_boundary_arn
 }
 
 module "control_plane" {
@@ -52,28 +53,30 @@ module "control_plane" {
   app_url     = module.platform.app_url
 
   # Same cap as sessions.maxPods in deploy/helm/learning-lab/values-dev.yaml.
-  max_active_sessions = 20
+  max_active_sessions           = 20
+  role_permissions_boundary_arn = var.role_permissions_boundary_arn
 }
 
-# CI: the GitHub Actions deploy role (push to main → npm run deploy:dev).
+# CI: the GitHub Actions app-only deploy role (manual deploy-dev.yml → npm run deploy:dev).
 module "github_deploy" {
   source = "../../modules/github-deploy"
 
-  name                        = local.name
-  github_repository           = var.github_repository
-  github_sub_claim_prefix     = var.github_sub_claim_prefix
-  ecr_repository_arns         = module.platform.ecr_repository_arns
-  terraform_state_bucket      = var.terraform_state_bucket
-  terraform_state_key         = var.terraform_state_key
-  terraform_state_kms_key_arn = var.terraform_state_kms_key_arn
-  bundles_bucket_arn          = module.platform.bundles_bucket_arn
-  frontend_bucket_arn         = module.platform.frontend_bucket_arn
-  cloudfront_distribution_arn = module.platform.cloudfront_distribution_arn
-  dns_zone_id                 = module.platform.dns_zone_id
-  cluster_arn                 = module.platform.cluster_arn
-  lambda_function_arns        = module.control_plane.lambda_function_arns
-  admin_lambda_arn            = module.control_plane.admin_lambda_arn
-  runner_secret_arn           = module.control_plane.runner_secret_arn
+  name                          = local.name
+  github_repository             = var.github_repository
+  github_sub_claim_prefix       = var.github_sub_claim_prefix
+  ecr_repository_arns           = module.platform.ecr_repository_arns
+  terraform_state_bucket        = var.terraform_state_bucket
+  terraform_state_key           = var.terraform_state_key
+  terraform_state_kms_key_arn   = var.terraform_state_kms_key_arn
+  bundles_bucket_arn            = module.platform.bundles_bucket_arn
+  frontend_bucket_arn           = module.platform.frontend_bucket_arn
+  cloudfront_distribution_arn   = module.platform.cloudfront_distribution_arn
+  dns_zone_id                   = module.platform.dns_zone_id
+  cluster_arn                   = module.platform.cluster_arn
+  lambda_function_arns          = module.control_plane.lambda_function_arns
+  admin_lambda_arn              = module.control_plane.admin_lambda_arn
+  runner_secret_arn             = module.control_plane.runner_secret_arn
+  role_permissions_boundary_arn = var.role_permissions_boundary_arn
 }
 
 # helm/kubectl from the workflow: cluster-admin on the dev cluster.

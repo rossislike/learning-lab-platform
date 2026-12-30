@@ -23,15 +23,15 @@ const REQUIRED = [
 ];
 
 /** Flattens the `{ name: { value } }` shape Terraform prints. */
-export function parseTerraformOutputs(json) {
+export function parseTerraformOutputs(json, { required = REQUIRED } = {}) {
   const parsed = JSON.parse(json);
   const outputs = Object.fromEntries(Object.entries(parsed).map(([name, entry]) => [name, entry?.value]));
-  const missing = REQUIRED.filter((name) => outputs[name] === undefined || outputs[name] === null || outputs[name] === "");
+  const missing = required.filter((name) => outputs[name] === undefined || outputs[name] === null || outputs[name] === "");
   if (missing.length > 0) throw new Error(`terraform outputs missing: ${missing.join(", ")} (run npm run infra:dev:apply first)`);
   return outputs;
 }
 
-export function readDevOutputs({ cwd = devRoot } = {}) {
+export function readDevOutputs({ cwd = devRoot, required = REQUIRED } = {}) {
   return new Promise((resolveOutputs, reject) => {
     const child = spawn("terraform", ["output", "-json"], { cwd, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
@@ -42,7 +42,7 @@ export function readDevOutputs({ cwd = devRoot } = {}) {
     child.on("close", (code) => {
       if (code !== 0) return reject(new Error(`terraform output failed in ${cwd}:\n${stderr.trim()}`));
       try {
-        resolveOutputs(parseTerraformOutputs(stdout));
+        resolveOutputs(parseTerraformOutputs(stdout, { required }));
       } catch (error) {
         reject(error);
       }

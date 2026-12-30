@@ -1,0 +1,228 @@
+# Manual `dev` Infrastructure Teardown & Destroy:
+#   Run manually from GitHub Actions (or `gh workflow run dev-destroy.yml --ref main -f confirm=DESTROY`)
+#   to uninstall Kubernetes workloads / Ingress ALB / wildcard CNAME (`deploy:dev teardown`)
+#   and destroy `infra/aws/environments/dev`. Requires typing `DESTROY` to proceed.
+#
+# One-time setup (docs/dev-environment.md):
+#   1. Apply `infra/aws/bootstrap/dev-infra-ci` (creates `learning-lab-dev-infra-ci`
+#      and the `learning-lab-dev-infra-ci-role-boundary` IAM permissions boundary).
+#   2. In GitHub Settings -> Environments -> `dev-infra`:
+#        - Restrict deployment branches to `main` only (REQUIRED).
+#        - Configure Required reviewers (REQUIRED / strongly recommended).
+#   3. Set variables on the `dev-infra` environment (or repository):
+#        AWS_DEV_INFRA_ROLE_ARN    (terraform output dev_infra_ci_role_arn)
+#        AWS_DEV_ROLE_BOUNDARY_ARN (terraform output dev_role_permissions_boundary_arn)
+name: Dev Destroy
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Type DESTROY to confirm dev infrastructure teardown"
+        required: true
+        type: string
+      skip_k8s_teardown:
+        description: "Skip deploy:dev teardown (Helm/ALB/CNAME cleanup) and run terraform destroy directly"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify confirmation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify branch and DESTROY confirmation
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Dev Destroy must be run from refs/heads/main (got $GITHUB_REF)."
+            exit 1
+          fi
+          if [ "$CONFIRM" != "DESTROY" ]; then
+            echo "::error::Confirmation failed. You must type DESTROY to proceed."
+            exit 1
+          fi
+
+  destroy:
+    name: Dev Destroy
+    needs: verify
+    runs-on: ubuntu-24.04
+    # Shared concurrency group with deploy-dev.yml and dev-apply.yml so dev runs never race.
+    concurrency:
+      group: deploy-dev
+      cancel-in-progress: false
+    timeout-minutes: 90
+    environment: dev-infra
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-2' }}
+    steps:
+      - name: Verify branch, confirmation, and AWS role
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+          ROLE_ARN: ${{ vars.AWS_DEV_INFRA_ROLE_ARN }}
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Dev Destroy must be run from refs/heads/main (got $GITHUB_REF)."
+            exit 1
+          fi
+          if [ "$CONFIRM" != "DESTROY" ]; then
+            echo "::error::Confirmation failed. You must type DESTROY to proceed."
+            exit 1
+          fi
+          if [ -z "$ROLE_ARN" ]; then
+            echo "::error::AWS_DEV_INFRA_ROLE_ARN is not set. Apply infra/aws/bootstrap/dev-infra-ci and set AWS_DEV_INFRA_ROLE_ARN on the dev-infra environment (see docs/dev-environment.md)."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_DEV_INFRA_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-2' }}
+          role-duration-seconds: 7200
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "1.14.7"
+          terraform_wrapper: false
+
+      - uses: azure/setup-helm@v5
+        if: inputs.skip_k8s_teardown != true
+        with:
+          version: v3.16.4
+
+      - uses: azure/setup-kubectl@v5
+        if: inputs.skip_k8s_teardown != true
+        with:
+          version: v1.34.1
+
+      - name: Configure Terraform backend and dev variables
+        env:
+          AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
+          DEV_TFSTATE_BUCKET: ${{ vars.DEV_TFSTATE_BUCKET }}
+          DEV_TFSTATE_KMS_KEY_ARN: ${{ vars.DEV_TFSTATE_KMS_KEY_ARN }}
+          DEV_TFSTATE_REGION: ${{ vars.DEV_TFSTATE_REGION }}
+          DEV_PARENT_DOMAIN: ${{ vars.DEV_PARENT_DOMAIN }}
+          DEV_DNS_ZONE_NAME: ${{ vars.DEV_DNS_ZONE_NAME }}
+          DEV_ALERT_EMAIL: ${{ secrets.DEV_ALERT_EMAIL }}
+          DEV_DAILY_COST_BUDGET_USD: ${{ vars.DEV_DAILY_COST_BUDGET_USD }}
+          DEV_CLUSTER_ADMIN_PRINCIPAL_ARNS: ${{ vars.DEV_CLUSTER_ADMIN_PRINCIPAL_ARNS }}
+          DEV_GATEWAY_ALB_ARN_SUFFIX: ${{ vars.DEV_GATEWAY_ALB_ARN_SUFFIX }}
+          DEV_GITHUB_SUB_CLAIM_PREFIX: ${{ vars.DEV_GITHUB_SUB_CLAIM_PREFIX }}
+          DEV_ROLE_PERMISSIONS_BOUNDARY_ARN: ${{ vars.AWS_DEV_ROLE_BOUNDARY_ARN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: node scripts/dev-ci-config.mjs
+
+      - name: Terraform Init & Check State
+        id: state
+        run: |
+          terraform -chdir=infra/aws/environments/dev init -input=false -no-color -lockfile=readonly -backend-config=dev.s3.tfbackend
+          STATE_JSON="$(terraform -chdir=infra/aws/environments/dev state pull -no-color)"
+          RESOURCE_COUNT="$(node -e '
+            const raw = process.argv[1].trim();
+            const parsed = JSON.parse(raw || "{\"resources\":[]}");
+            process.stdout.write(String((parsed.resources || []).length));
+          ' "$STATE_JSON")"
+          if [ "$RESOURCE_COUNT" -eq 0 ]; then
+            echo "empty=true" >> "$GITHUB_OUTPUT"
+            echo "Dev Terraform state is empty; nothing to destroy."
+          else
+            echo "empty=false" >> "$GITHUB_OUTPUT"
+            echo "Found $RESOURCE_COUNT resource(s) in dev state."
+          fi
+
+      - name: Teardown Kubernetes workloads, Ingress ALB, and wildcard CNAME
+        id: teardown
+        if: steps.state.outputs.empty != 'true' && inputs.skip_k8s_teardown != true
+        run: |
+          CLUSTER="$(terraform -chdir=infra/aws/environments/dev output -raw -no-color cluster_name 2>/dev/null || true)"
+          if [ -z "$CLUSTER" ]; then
+            CLUSTER="learning-lab-dev"
+          fi
+          set +e
+          DESCRIBE_ERR="$(aws eks describe-cluster --name "$CLUSTER" --region "$AWS_REGION" 2>&1 >/dev/null)"
+          DESCRIBE_RC=$?
+          set -e
+          if [ "$DESCRIBE_RC" -eq 0 ]; then
+            ROLE_ARN="$(aws sts get-caller-identity --output json | node -e '
+              const id = JSON.parse(require("fs").readFileSync(0, "utf8"));
+              const m = id.Arn.match(/^arn:([^:]+):sts::([0-9]{12}):assumed-role\/([^/]+)\//);
+              if (!m) throw new Error(`unexpected caller identity ARN: ${id.Arn}`);
+              process.stdout.write(`arn:${m[1]}:iam::${m[2]}:role/${m[3]}`);
+            ')"
+            set +e
+            CREATE_ERR="$(aws eks create-access-entry --cluster-name "$CLUSTER" --principal-arn "$ROLE_ARN" --type STANDARD --region "$AWS_REGION" 2>&1)"
+            CREATE_RC=$?
+            set -e
+            if [ "$CREATE_RC" -ne 0 ] && ! printf '%s' "$CREATE_ERR" | grep -q "ResourceInUseException"; then
+              echo "$CREATE_ERR" >&2
+              exit "$CREATE_RC"
+            fi
+            aws eks associate-access-policy \
+              --cluster-name "$CLUSTER" \
+              --principal-arn "$ROLE_ARN" \
+              --policy-arn "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy" \
+              --access-scope type=cluster \
+              --region "$AWS_REGION" >/dev/null
+            npm run deploy:dev -- teardown
+            echo "ran=true" >> "$GITHUB_OUTPUT"
+            echo "reason=completed" >> "$GITHUB_OUTPUT"
+          elif printf '%s' "$DESCRIBE_ERR" | grep -q "ResourceNotFoundException"; then
+            echo "EKS cluster '$CLUSTER' does not exist (ResourceNotFoundException); skipping Kubernetes teardown."
+            echo "ran=false" >> "$GITHUB_OUTPUT"
+            echo "reason=cluster_absent" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Failed to inspect EKS cluster '$CLUSTER': $DESCRIBE_ERR"
+            exit "$DESCRIBE_RC"
+          fi
+
+      - name: Terraform Destroy
+        if: steps.state.outputs.empty != 'true'
+        run: terraform -chdir=infra/aws/environments/dev destroy -input=false -no-color -auto-approve
+
+      - name: Write job summary
+        env:
+          WAS_EMPTY: ${{ steps.state.outputs.empty }}
+          TEARDOWN_RAN: ${{ steps.teardown.outputs.ran }}
+          SKIP_K8S: ${{ inputs.skip_k8s_teardown }}
+        run: |
+          if [ "$WAS_EMPTY" = "true" ]; then
+            {
+              echo "### Dev Destroy (No Resources Found)"
+              echo ""
+              echo "Terraform state for \`infra/aws/environments/dev\` was already empty."
+            } >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$TEARDOWN_RAN" = "true" ]; then
+            {
+              echo "### Dev Environment Destroyed"
+              echo ""
+              echo "Kubernetes workloads, Ingress ALB, wildcard CNAME, and \`infra/aws/environments/dev\` Terraform resources have been destroyed."
+            } >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$SKIP_K8S" = "true" ]; then
+            {
+              echo "### Dev Environment Destroyed (Kubernetes Teardown Skipped)"
+              echo ""
+              echo "\`infra/aws/environments/dev\` Terraform resources have been destroyed. Kubernetes teardown was skipped (\`skip_k8s_teardown=true\`)."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            {
+              echo "### Dev Environment Destroyed (EKS Cluster Absent)"
+              echo ""
+              echo "\`infra/aws/environments/dev\` Terraform resources have been destroyed. Kubernetes teardown was skipped because the EKS cluster was already absent."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi

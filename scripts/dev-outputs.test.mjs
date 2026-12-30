@@ -33,3 +33,18 @@ test("parseTerraformOutputs names what is missing", () => {
   assert.throws(() => parseTerraformOutputs(JSON.stringify(partial)), /missing: app_url, dns_zone_id, cluster_dns_ip/);
   assert.throws(() => parseTerraformOutputs("{}"), /infra:dev:apply/);
 });
+
+test("parseTerraformOutputs supports a narrower required subset for teardown on partial apply", () => {
+  const partial = {
+    cluster_name: { value: "learning-lab-dev" },
+    aws_region: { value: "us-east-2" },
+  };
+  const outputs = parseTerraformOutputs(JSON.stringify(partial), { required: ["cluster_name", "aws_region"] });
+  assert.equal(outputs.cluster_name, "learning-lab-dev");
+  assert.equal(outputs.aws_region, "us-east-2");
+  assert.equal(outputs.dns_zone_id, undefined);
+  assert.throws(
+    () => parseTerraformOutputs(JSON.stringify({ cluster_name: { value: "learning-lab-dev" } }), { required: ["cluster_name", "aws_region"] }),
+    /missing: aws_region/,
+  );
+});

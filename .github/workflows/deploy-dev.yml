@@ -1,24 +1,22 @@
-# Deploy to dev: images -> control-plane -> chart -> dns -> scenarios -> frontend,
-# exactly what `npm run deploy:dev` does on a laptop, with AWS access through
-# the GitHub OIDC role from infra/aws/modules/github-deploy. Called from ci.yml
-# on main, or by hand.
+# Manual app-only deploy to an already-provisioned `dev` environment:
+#   images -> control-plane -> chart -> dns -> scenarios -> frontend,
+#   exactly what `npm run deploy:dev` does on a laptop, using the scoped
+#   GitHub OIDC role from infra/aws/modules/github-deploy.
+#   For full Terraform apply + app deploy from scratch, use `Dev Deploy`
+#   (dev-apply.yml); for teardown + destroy, use `Dev Destroy` (dev-destroy.yml).
 #
-# Repository configuration (Settings → Secrets and variables → Actions):
+# Repository (or `dev` environment) configuration:
 #   variable: AWS_DEPLOY_ROLE_ARN (terraform output github_deploy_role_arn)
 #   secret:   RUNNER_SHARED_SECRET, and PREVIOUS_RUNNER_SHARED_SECRET during a
 #             rotation (docs/dev-environment.md)
 # Cognito, API Gateway, AppSync Events and Lambda targets are Terraform outputs.
 # Also needed: a GitHub environment named `dev` whose deployment branches are
 # restricted to `main` (REQUIRED: the AWS role trusts only the `dev`
-# environment's OIDC subject, so that rule is what keeps other branches —
-# including a hand-run of this workflow on another ref — from deploying).
-# AWS_DEPLOY_ROLE_ARN must be a repository-level variable: ci.yml calls this
-# workflow only while it is set, and that check cannot see variables defined
-# on the `dev` environment. A hand-run of this workflow is not gated by it.
+# environment's OIDC subject, so that rule is what keeps other branches from
+# deploying).
 name: deploy-dev
 
 on:
-  workflow_call:
   workflow_dispatch:
     inputs:
       step:
@@ -28,21 +26,21 @@ on:
         options: [all, control-plane, chart, dns, scenarios, frontend, status]
 
 permissions:
-  id-token: write
   contents: read
 
 jobs:
   deploy:
     runs-on: ubuntu-24.04
-    # Job-level so it also applies when ci.yml calls this workflow: one
-    # deploy at a time, queued rather than cancelled.
     concurrency:
       group: deploy-dev
       cancel-in-progress: false
     timeout-minutes: 45
     environment: dev
+    permissions:
+      contents: read
+      id-token: write
     env:
-      AWS_REGION: us-east-2
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-2' }}
       # amd64 only; values-dev.yaml pins every pod to amd64 nodes (nodeArch).
       IMAGE_PLATFORMS: linux/amd64
       # The commit SHA (shortened to 12 by deploy-dev.mjs), so runner-side
@@ -50,8 +48,6 @@ jobs:
       IMAGE_TAG: ${{ github.sha }}
       # No buildx cache here on purpose: enabling type=gha from a `run` step
       # needs a third-party action, and this job holds the AWS deploy role.
-      RUNNER_SHARED_SECRET: ${{ secrets.RUNNER_SHARED_SECRET }}
-      PREVIOUS_RUNNER_SHARED_SECRET: ${{ secrets.PREVIOUS_RUNNER_SHARED_SECRET }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -62,7 +58,7 @@ jobs:
       - uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
-          aws-region: us-east-2
+          aws-region: ${{ vars.AWS_REGION || 'us-east-2' }}
       - uses: hashicorp/setup-terraform@v4
         with:
           terraform_version: "1.14.7"
@@ -75,24 +71,19 @@ jobs:
           version: v1.34.1
       - uses: docker/setup-buildx-action@v4
       - name: Terraform outputs (read-only; infra applies stay manual)
+        env:
+          AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
+          DEV_TFSTATE_BUCKET: ${{ vars.DEV_TFSTATE_BUCKET }}
+          DEV_TFSTATE_KMS_KEY_ARN: ${{ vars.DEV_TFSTATE_KMS_KEY_ARN }}
+          DEV_TFSTATE_REGION: ${{ vars.DEV_TFSTATE_REGION }}
         run: |
-          node -e '
-            const c = require("./config/aws-terraform-backends.json");
-            const lines = [
-              `bucket              = "${c.bucket}"`,
-              `key                 = "${c.roots.dev.key}"`,
-              `region              = "${c.region}"`,
-              `allowed_account_ids = ["${c.accountId}"]`,
-              `encrypt             = true`,
-              `kms_key_id          = "${c.kmsKeyId}"`,
-              `use_lockfile        = true`,
-            ];
-            require("fs").writeFileSync("infra/aws/environments/dev/dev.s3.tfbackend", lines.join("\n") + "\n");
-          '
+          node scripts/dev-ci-config.mjs --backend-only
           npm run infra:dev:init -- -input=false -lockfile=readonly
           terraform -chdir=infra/aws/environments/dev output -json >/dev/null
       - name: Deploy
         env:
           # Via env, never interpolated into the script (no injection).
           STEP: ${{ inputs.step || 'all' }}
+          RUNNER_SHARED_SECRET: ${{ secrets.RUNNER_SHARED_SECRET }}
+          PREVIOUS_RUNNER_SHARED_SECRET: ${{ secrets.PREVIOUS_RUNNER_SHARED_SECRET }}
         run: npm run deploy:dev -- "$STEP"
