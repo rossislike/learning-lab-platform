@@ -2,7 +2,7 @@
 
 ## Completion Workflow
 
-- Before committing a completed task, spawn two independent sub-agents as adversarial reviewers of the full in-scope change. The primary agent must choose the strongest suitable available model for each reviewer when the runtime supports model selection. If model selection is unavailable, use the runtime default and note that limitation in the completion report.
+- Before committing a completed task, spawn two independent sub-agents as adversarial reviewers of the full in-scope change. The primary agent should run two read-only delegates in parallel (one flagship model from each of three different providers at high reasoning effort, such as Claude Opus, GPT Sol, and Gemini Pro). For example, if the primary agent is using Claude Opus, the reviewers should use GPT Sol and Gemini Pro.
 - Give both reviewers the task requirements and ask them to inspect correctness, regressions, security, maintainability, missing tests, and instruction compliance without editing files.
 - Continue only after both reviewers return usable reports. After both reviews finish, spawn a separate fixer sub-agent with both review reports. The fixer must validate each finding, apply every valid in-scope fix, reject invalid findings explicitly, and run focused verification for its edits.
 - Continue only after the fixer completes successfully. The primary agent must review the fixer result, run final verification, and only then commit the completed task.
