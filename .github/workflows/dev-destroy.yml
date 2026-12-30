@@ -131,13 +131,22 @@ jobs:
       - name: Terraform Init & Check State
         id: state
         run: |
+          set -o pipefail
           terraform -chdir=infra/aws/environments/dev init -input=false -no-color -lockfile=readonly -backend-config=dev.s3.tfbackend
-          STATE_JSON="$(terraform -chdir=infra/aws/environments/dev state pull -no-color)"
-          RESOURCE_COUNT="$(node -e '
-            const raw = process.argv[1].trim();
-            const parsed = JSON.parse(raw || "{\"resources\":[]}");
-            process.stdout.write(String((parsed.resources || []).length));
-          ' "$STATE_JSON")"
+          RESOURCE_COUNT="$(terraform -chdir=infra/aws/environments/dev state pull -no-color | node -e '
+            const raw = require("node:fs").readFileSync(0, "utf8").trim();
+            try {
+              const state = raw ? JSON.parse(raw) : {};
+              if (!state || typeof state !== "object" || Array.isArray(state) ||
+                  (state.resources != null && !Array.isArray(state.resources))) {
+                throw new Error("Invalid Terraform state structure");
+              }
+              process.stdout.write(String(state.resources?.length ?? 0));
+            } catch {
+              console.error("Could not parse Dev Terraform state.");
+              process.exitCode = 1;
+            }
+          ')"
           if [ "$RESOURCE_COUNT" -eq 0 ]; then
             echo "empty=true" >> "$GITHUB_OUTPUT"
             echo "Dev Terraform state is empty; nothing to destroy."

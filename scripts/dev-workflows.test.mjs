@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -80,6 +82,64 @@ test("legacy deploy-dev.yml workflow is removed and unified dev workflows share 
 
   assert.match(destroyYml, /npm run deploy:dev -- teardown/);
   assert.ok(DEPLOY_DEV_COMMANDS.includes("teardown"));
+});
+
+test("dev destroy checks state without logging its contents", async (t) => {
+  const step = extractWorkflowSteps(readWorkflow("dev-destroy.yml")).find((raw) => /^ {8}id: state$/m.test(raw));
+  const runBlock = step?.match(/^ {8}run: \|\n((?: {10}[^\n]*(?:\n|$)|\n)+)/m);
+  assert.ok(runBlock, "expected the dev destroy state check script");
+  const script = runBlock[1].replace(/^ {10}/gm, "");
+  const tempDir = mkdtempSync(path.join(tmpdir(), "dev-destroy-state-"));
+  t.after(() => rmSync(tempDir, { recursive: true, force: true }));
+  const outputFile = path.join(tempDir, "github-output");
+
+  // Only the state-check step runs. Terraform reads synthetic state from the test.
+  const mockTerraform = `
+    terraform() {
+      case "$2 $3" in
+        "init -input=false") return 0 ;;
+        "state pull") cat; return "$STATE_PULL_EXIT" ;;
+        *) return 99 ;;
+      esac
+    }
+  `;
+  const secret = "synthetic-state-secret";
+  // Exceed both Linux's per-argument limit and macOS's total argument limit.
+  const largeState = JSON.stringify({
+    resources: [{ instances: [{ attributes: { secret, value: "x".repeat(2 * 1024 * 1024) } }] }, {}],
+  });
+  const truncatedState = `{"resources":[{"secret":"${secret}`;
+  const parseError = "Could not parse Dev Terraform state.\n";
+  const cases = [
+    { name: "large state", input: largeState, output: "empty=false\n", stdout: "Found 2 resource(s) in dev state.\n" },
+    { name: "empty resource list", input: '{"resources":[]}', output: "empty=true\n" },
+    { name: "no state yet", input: "", output: "empty=true\n" },
+    { name: "failed pull with no output", input: "", pullStatus: 42, status: 42 },
+    { name: "failed pull with valid state", input: '{"resources":[]}', pullStatus: 42, status: 42 },
+    { name: "failed pull with truncated state", input: truncatedState, pullStatus: 42, status: 1, stderr: parseError },
+    { name: "successful pull with invalid JSON", input: truncatedState, status: 1, stderr: parseError },
+    { name: "array instead of a state object", input: "[]", status: 1, stderr: parseError },
+    { name: "scalar instead of a state object", input: "123", status: 1, stderr: parseError },
+    { name: "invalid resource list", input: '{"resources":"invalid"}', status: 1, stderr: parseError },
+  ];
+
+  for (const { name, input, pullStatus = 0, status = 0, output = "", stdout, stderr } of cases) {
+    await t.test(name, () => {
+      writeFileSync(outputFile, "");
+      const result = spawnSync("bash", ["-e", "-c", `${mockTerraform}\n${script}`], {
+        input,
+        encoding: "utf8",
+        env: { PATH: process.env.PATH, GITHUB_OUTPUT: outputFile, STATE_PULL_EXIT: String(pullStatus) },
+      });
+      assert.ifError(result.error);
+      assert.equal(result.status, status);
+      assert.equal(readFileSync(outputFile, "utf8"), output);
+      assert.ok(!result.stdout.includes(secret), "state appeared in stdout");
+      assert.ok(!result.stderr.includes(secret), "state appeared in stderr");
+      if (stdout !== undefined) assert.equal(result.stdout, stdout);
+      if (stderr !== undefined) assert.equal(result.stderr, stderr);
+    });
+  }
 });
 
 test("dev-apply.yml step options align with scripts/deploy-dev.mjs commands", () => {
