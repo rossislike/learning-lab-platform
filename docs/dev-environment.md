@@ -233,7 +233,7 @@ is only reclaimed after the pod ends; `activeDeadlineSeconds` bounds that).
 `.github/workflows/ci.yml` runs on every pull request and push to `main`: lint,
 types, unit tests, the Lambda bundles, catalog check, a production frontend
 build, Terraform `fmt`/`validate` for every root, the `modules/control-plane`
-tests, `helm lint`/`template`, and the session-image integration test (the
+and `modules/eks-platform` tests, `helm lint`/`template`, and the session-image integration test (the
 image is built on the runner and the agent is driven over Docker). It never
 holds AWS credentials or deploys automatically.
 

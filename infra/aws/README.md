@@ -29,7 +29,7 @@ Note: the bootstrap `environment` variable still carries the old
 
 ```bash
 npm run infra:fmt
-npm run infra:test            # modules/control-plane with mock providers (terraform init -backend=false there first)
+npm run infra:test            # modules/control-plane and modules/eks-platform with mock providers (terraform init -backend=false in each first)
 npm run infra:validate        # each root must be `terraform init`ed first (dev: npm run infra:dev:init)
 ```
 

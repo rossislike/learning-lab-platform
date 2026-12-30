@@ -76,10 +76,12 @@ jobs:
             terraform -chdir="$root" init -backend=false -input=false >/dev/null
             terraform -chdir="$root" validate
           done
-      - name: terraform test (control-plane module with mock providers)
+      - name: terraform test (modules with mock providers)
         run: |
-          terraform -chdir=infra/aws/modules/control-plane init -backend=false -input=false >/dev/null
-          terraform -chdir=infra/aws/modules/control-plane test
+          for module in infra/aws/modules/control-plane infra/aws/modules/eks-platform; do
+            terraform -chdir="$module" init -backend=false -input=false >/dev/null
+            terraform -chdir="$module" test
+          done
       - name: helm lint (kind and dev values)
         run: |
           helm lint deploy/helm/learning-lab --set controlPlaneUrl=https://api.example.test --set runnerSecret=x
