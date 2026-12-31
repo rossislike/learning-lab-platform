@@ -121,6 +121,55 @@ test("a required lease is checked in the transaction that changes the session", 
   await assert.rejects(setup(cancelled("None", "None", "ConditionalCheckFailed")).repo.transitionSession(transition));
 });
 
+test("step navigation starts and stops the exercise timer once, on the session and its progress record", async () => {
+  const navigation = {
+    sessionId: "s1",
+    expectedStatus: "running",
+    expectedStep: 0,
+    currentStep: 1,
+    timestamp: 7,
+    startsExercise: true,
+    progressPatch: { completedSteps: 0, totalSteps: 1, complete: false, updatedAt: 7 },
+  };
+  const { repo, sent } = setup({});
+  const updates = async (input) => {
+    assert.equal(await repo.saveStepNavigation(input), true);
+    return sent.at(-1).input.TransactItems.map(({ Update }) => Update.UpdateExpression);
+  };
+  for (const update of await updates(navigation)) {
+    assert.match(update, /exerciseStartedAt = if_not_exists\(exerciseStartedAt, :(ts|now)\)/);
+    assert.doesNotMatch(update, /completedAt/);
+  }
+  const finish = { ...navigation, startsExercise: false, progressPatch: { ...navigation.progressPatch, complete: true } };
+  for (const update of await updates(finish)) {
+    assert.match(update, /completedAt = if_not_exists\(completedAt, :(ts|now)\)/);
+    assert.doesNotMatch(update, /exerciseStartedAt/);
+  }
+});
+
+test("a step move is only written over the status and step it was planned from", async () => {
+  const move = {
+    sessionId: "s1",
+    expectedStatus: "running",
+    expectedStep: 2,
+    currentStep: 3,
+    timestamp: 7,
+    startsExercise: false,
+    progressPatch: { completedSteps: 2, totalSteps: 2, complete: true, updatedAt: 7 },
+  };
+  const { repo, sent } = setup({});
+  assert.equal(await repo.saveStepNavigation(move), true);
+  assert.equal(await repo.saveStepNavigation({ ...move, expectedStep: undefined }), true);
+  const [planned, stepless] = sent.map(({ input }) => input.TransactItems[0].Update);
+  assert.match(planned.ConditionExpression, /#status = :expectedStatus AND currentStep = :expectedStep$/);
+  assert.deepEqual(planned.ExpressionAttributeValues[":expectedStep"], { N: "2" });
+  assert.match(stepless.ConditionExpression, /AND attribute_not_exists\(currentStep\)$/);
+  assert.ok(!(":expectedStep" in stepless.ExpressionAttributeValues), "DynamoDB refuses unused values");
+
+  assert.equal(await setup(cancelled("ConditionalCheckFailed", "None")).repo.saveStepNavigation(move), false);
+  await assert.rejects(setup(cancelled("None", "ConditionalCheckFailed")).repo.saveStepNavigation(move));
+});
+
 test("a step result is only written over the attempt, status and token it was decided on", async () => {
   const step = { sessionId: "s1", ownerSubject: "ada", stepIndex: 1, status: "passed", attempts: 3, createdAt: 1, updatedAt: 2 };
   const result = {

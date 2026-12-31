@@ -125,7 +125,8 @@ Sessions now record operational timing fields:
 
 - `startupDurationMs`: time from session request to runner-ready state.
 - `lastValidationDurationMs`: time from check start to check completion.
-- `cleanupDurationMs`: time from cleanup request or stop/expiry to cleaned state.
+- `cleanupDurationMs`: time from cleanup request or stop/expiry/failure to cleaned state.
+- `exerciseStartedAt` and `completedAt`: the learner's first START and first completion. The time between them is how long the exercise took; intro reading and environment startup do not count. Each attempt (session) is timed on its own, playgrounds and attempts begun before the timer existed are not timed, and an attempt that ends unfinished keeps the time spent until then. Learners see it on the scenario page, operators in the *Time spent* column of `/admin`.
 
 The dashboard runner panel reads a Convex observability summary for recent sessions and shows average startup time, average validation time, failure rate, and average cleanup time. These metrics give the hosted product a basic signal for runner health, learner friction, validation latency, and cleanup reliability.
 

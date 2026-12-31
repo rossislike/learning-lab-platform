@@ -1,6 +1,8 @@
 import { useState } from "react";
+import type { PublicSession } from "../../control-plane/domain/types";
 import { api, useControlPlaneMutation, useControlPlaneQuery } from "../lib/controlPlaneApi";
-import { ACTIVE_STATUSES } from "../lib/format";
+import { readExerciseTimer } from "../lib/exerciseTimer";
+import { ACTIVE_STATUSES, formatElapsed } from "../lib/format";
 import { useNow } from "../lib/useNow";
 
 export function AdminPage() {
@@ -78,6 +80,7 @@ function AdminDashboard() {
               <th>Learner</th>
               <th>Status</th>
               <th>Step</th>
+              <th>Time spent</th>
               <th>Pod</th>
               <th>Expires</th>
               <th></th>
@@ -90,6 +93,7 @@ function AdminDashboard() {
                 <td>{session.learnerLabel}</td>
                 <td><span className={`pill pill-${session.status}`}>{session.status}</span></td>
                 <td>{session.currentStep ?? 0}</td>
+                <td><TimeSpent session={session} now={now} /></td>
                 <td className="mono">{session.podName ?? "—"}</td>
                 <td>{new Date(session.expiresAt).toLocaleTimeString()}</td>
                 <td>
@@ -104,4 +108,10 @@ function AdminDashboard() {
       )}
     </section>
   );
+}
+
+function TimeSpent({ session, now }: { session: PublicSession; now: number }) {
+  const timer = readExerciseTimer(session, now);
+  if (!timer) return <>—</>;
+  return <>{formatElapsed(timer.elapsedMs)}{timer.state === "completed" ? " (completed)" : ""}</>;
 }

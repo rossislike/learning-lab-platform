@@ -358,8 +358,10 @@ export class InMemoryControlPlaneRepository implements ControlPlaneRepository {
   async saveStepNavigation(input: {
     sessionId: string;
     expectedStatus: SessionLifecycleStatus;
+    expectedStep: number | undefined;
     currentStep: number;
     timestamp: number;
+    startsExercise: boolean;
     progressPatch: {
       completedSteps: number;
       totalSteps: number;
@@ -369,10 +371,16 @@ export class InMemoryControlPlaneRepository implements ControlPlaneRepository {
     completion?: { ownerKey: string; labId: string; completedAt: number };
   }): Promise<boolean> {
     const existing = this.sessions.get(input.sessionId);
-    if (!existing || existing.status !== input.expectedStatus) return false;
+    if (existing?.status !== input.expectedStatus || existing.currentStep !== input.expectedStep) return false;
     this.sessions.set(
       input.sessionId,
-      clone({ ...existing, currentStep: input.currentStep, updatedAt: input.timestamp }),
+      clone({
+        ...existing,
+        currentStep: input.currentStep,
+        ...(input.startsExercise ? { exerciseStartedAt: existing.exerciseStartedAt ?? input.timestamp } : {}),
+        ...(input.progressPatch.complete ? { completedAt: existing.completedAt ?? input.timestamp } : {}),
+        updatedAt: input.timestamp,
+      }),
     );
     const prev = this.progress.get(input.sessionId);
     if (prev) {
@@ -382,6 +390,9 @@ export class InMemoryControlPlaneRepository implements ControlPlaneRepository {
           ...prev,
           completedSteps: input.progressPatch.completedSteps,
           totalSteps: input.progressPatch.totalSteps,
+          ...(input.startsExercise
+            ? { exerciseStartedAt: prev.exerciseStartedAt ?? input.progressPatch.updatedAt }
+            : {}),
           ...(input.progressPatch.complete && !prev.completedAt
             ? { completedAt: input.progressPatch.updatedAt }
             : {}),

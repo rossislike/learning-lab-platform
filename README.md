@@ -23,7 +23,9 @@ Reference screenshots are in [`docs/2026-10-22/`](docs/2026-10-22/).
 2. **Scenarios** — cards per area, with a check mark once completed.
 3. **Scenario shell** — instructions on the left (`START` → steps with
    `BACK`/`NEXT` and verification → finish), a tabbed workspace on the right
-   (`Terminal`, `Editor`, `Preview`, `+`), TTL countdown in the header.
+   (`Terminal`, `Editor`, `Preview`, `+`), TTL countdown in the header. A timer
+   under the instructions shows how long the learner has spent on the exercise,
+   from `START` to the finish page.
 
 ## Architecture
 

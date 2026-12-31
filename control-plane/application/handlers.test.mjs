@@ -5,6 +5,7 @@ import { InMemoryControlPlaneRepository } from "../adapters/dynamodb/inMemoryRep
 import { createHttpRouter } from "../adapters/http/router.ts";
 import { extractInvalidations, processStreamBatch } from "../adapters/events/streamPublisher.ts";
 import { generateSortableId } from "../domain/ids.ts";
+import { readExerciseTimer } from "../../src/lib/exerciseTimer.ts";
 
 const SECRET = "runner-secret-for-tests";
 const HOUR = 3600_000;
@@ -184,6 +185,16 @@ test("sweep: with no dispatcher, stopping session frees the slot while staying i
   assert.deepEqual(work.cleanup.map((s) => s._id), [id]);
 });
 
+test("sweep: a session that never started records when it failed", async () => {
+  const { app, addSession, get, advanceClock } = await setup();
+  const id = await addSession({ status: "requested" });
+  advanceClock(HOUR / 2);
+  await app.sessions.sweep();
+  const session = await get(id);
+  assert.equal(session.status, "errored");
+  assert.equal(session.stoppedAt, session.updatedAt);
+});
+
 test("learner moves step pointer only while workspace is up and unexpired", async () => {
   const { app, addSession } = await setup({ steps: [] });
   const ada = learner("ada");
@@ -194,6 +205,74 @@ test("learner moves step pointer only while workspace is up and unexpired", asyn
   assert.equal(await app.steps.setCurrentStep(ada, { sessionId: await addSession(), step: 1 }), 1);
   const foreign = await addSession({ sessionOwnerKey: "cognito|bob" });
   await assert.rejects(app.steps.setCurrentStep(ada, { sessionId: foreign, step: 1 }), /Session not found/);
+});
+
+test("exercise timer runs from the first START to the first completion", async () => {
+  const { app, repo, addSession, get, advanceClock } = await setup({ steps: [{ title: "Look around", content: "1" }] });
+  const ada = learner("ada");
+  const sessionId = await addSession();
+  const goTo = async (step) => {
+    advanceClock(1_000);
+    await app.steps.setCurrentStep(ada, { sessionId, step });
+    return await get(sessionId);
+  };
+
+  const started = await goTo(1);
+  assert.equal(started.exerciseStartedAt, started.updatedAt);
+  assert.equal(started.completedAt, undefined);
+  await goTo(0);
+  assert.equal((await goTo(1)).exerciseStartedAt, started.exerciseStartedAt, "START after BACK does not restart it");
+
+  const finished = await goTo(2);
+  assert.equal(finished.completedAt - finished.exerciseStartedAt, 3_000);
+  await goTo(1);
+  const again = await goTo(2);
+  assert.equal(again.completedAt, finished.completedAt, "finishing again does not extend it");
+
+  const progress = await repo.getProgressBySession(sessionId);
+  assert.equal(progress.exerciseStartedAt, started.exerciseStartedAt);
+  assert.equal(progress.completedAt, finished.completedAt);
+  const [listed] = await app.sessions.list(ada);
+  assert.equal(listed.exerciseStartedAt, started.exerciseStartedAt, "the learner's page can show it");
+});
+
+test("playgrounds, and sessions already past START, get no exercise timer", async () => {
+  const ada = learner("ada");
+  const playground = await setup({ steps: [] });
+  const playgroundId = await playground.addSession();
+  await playground.app.steps.setCurrentStep(ada, { sessionId: playgroundId, step: 1 });
+  assert.equal((await playground.get(playgroundId)).exerciseStartedAt, undefined);
+
+  // Started before the timer existed: a start time now would report too short a time.
+  const lab = await setup({ steps: [{ title: "One", content: "1" }, { title: "Two", content: "2" }] });
+  const oldId = await lab.addSession({ currentStep: 1 });
+  await lab.app.steps.setCurrentStep(ada, { sessionId: oldId, step: 2 });
+  assert.equal((await lab.get(oldId)).exerciseStartedAt, undefined);
+  // Finished, then back to the intro: START again is not the first START.
+  for (const step of [3, 0, 1, 2, 3]) await lab.app.steps.setCurrentStep(ada, { sessionId: oldId, step });
+  assert.equal((await lab.get(oldId)).exerciseStartedAt, undefined);
+  assert.equal((await lab.repo.getProgressBySession(oldId)).exerciseStartedAt, undefined);
+
+  // Back on the intro unfinished, with a recorded check.
+  const checked = await setup();
+  const { sessionId, record } = await runningSession(checked);
+  await record(false);
+  await checked.app.steps.setCurrentStep(ada, { sessionId, step: 1 });
+  assert.equal((await checked.get(sessionId)).exerciseStartedAt, undefined);
+});
+
+test("a failed attempt keeps its time when the environment is cleaned up later", async () => {
+  const { app, addSession, get, advanceClock } = await setup();
+  const sessionId = await addSession();
+  await app.steps.setCurrentStep(learner("ada"), { sessionId, step: 1 });
+  advanceClock(10_000);
+  await app.sessions.markErrored(anon, { runnerSecret: SECRET, sessionId, message: "pod is gone" });
+  const elapsed = async () => readExerciseTimer(await get(sessionId), Number.MAX_SAFE_INTEGER);
+  assert.deepEqual(await elapsed(), { state: "stopped", elapsedMs: 10_000 });
+  advanceClock(30_000);
+  await app.sessions.markCleaned(anon, { runnerSecret: SECRET, sessionId, summary: "deleted" });
+  assert.deepEqual(await elapsed(), { state: "stopped", elapsedMs: 10_000 });
+  assert.equal((await get(sessionId)).cleanupDurationMs, 30_000);
 });
 
 test("completedLabs keeps old completions behind any history, per learner and in local mode", async () => {
@@ -495,6 +574,51 @@ test("a stop gives up with a conflict when the session never holds still, and ac
     return false;
   };
   await app.sessions.stop(learner("ada"), { sessionId: ended });
+});
+
+test("a FINISH that races BACK in another tab does not complete the exercise", async () => {
+  const { app, repo, addSession, get } = await setup({ steps: [{ title: "Look around", content: "1" }] });
+  const ada = learner("ada");
+  const sessionId = await addSession();
+  const goTo = (step) => app.steps.setCurrentStep(ada, { sessionId, step });
+  await goTo(1);
+  interfereBefore(repo, "saveStepNavigation", () => goTo(0));
+  await assert.rejects(goTo(2), /completed in order/);
+  const session = await get(sessionId);
+  assert.equal(session.currentStep, 0);
+  assert.equal(session.completedAt, undefined);
+  assert.deepEqual(await repo.listCompletedLabIds("cognito|ada"), []);
+});
+
+test("a double START is harmless, also on a session without a stored step", async () => {
+  for (const currentStep of [0, undefined]) {
+    const { app, repo, addSession, get, advanceClock } = await setup();
+    const sessionId = await addSession({ currentStep });
+    const start = () => app.steps.setCurrentStep(learner("ada"), { sessionId, step: 1 });
+    let first;
+    interfereBefore(repo, "saveStepNavigation", async () => {
+      await start();
+      first = await get(sessionId);
+      advanceClock(1_000);
+    });
+    assert.equal(await start(), 1);
+    const session = await get(sessionId);
+    assert.equal(session.currentStep, 1);
+    assert.equal(session.exerciseStartedAt, first.exerciseStartedAt);
+  }
+});
+
+test("a step move that keeps losing says so; one that races a stop says the session is not running", async () => {
+  const { app, repo, addSession } = await setup();
+  const ada = learner("ada");
+  const sessionId = await addSession();
+  const start = () => app.steps.setCurrentStep(ada, { sessionId, step: 1 });
+  interfereBefore(repo, "saveStepNavigation", () => app.sessions.stop(ada, { sessionId }));
+  await assert.rejects(start(), /not running/);
+
+  repo.sessions.get(sessionId).status = "running";
+  repo.saveStepNavigation = async () => false;
+  await assert.rejects(start(), { code: "CONFLICT", message: /another tab/ });
 });
 
 test("a failure that races a pass does not overwrite it, and both attempts count", async () => {

@@ -510,6 +510,7 @@ export function createSessionsService({
         expectedStatus: session.status,
         patch: {
           status: "errored",
+          stoppedAt: session.stoppedAt ?? timestamp,
           lastCheckSummary: args.message,
           updatedAt: timestamp,
         },
@@ -698,7 +699,12 @@ export function createSessionsService({
           const updated = await repo.transitionSession({
             sessionId: fresh._id,
             expectedStatus: fresh.status,
-            patch: { status: "errored", lastCheckSummary: message, updatedAt: timestamp },
+            patch: {
+              status: "errored",
+              stoppedAt: fresh.stoppedAt ?? timestamp,
+              lastCheckSummary: message,
+              updatedAt: timestamp,
+            },
             ...(fresh.sessionOwnerKey ? { releaseActiveSlot: { ownerKey: fresh.sessionOwnerKey } } : {}),
             routeUpdate: buildRoute(fresh, { status: "errored", updatedAt: timestamp }),
             progressPatch: { status: "errored", summary: message, updatedAt: timestamp },

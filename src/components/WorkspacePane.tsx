@@ -95,7 +95,7 @@ export function WorkspacePane({
         </div>
         <div className="workspace-status">
           <span className="muted small">{statusText}</span>
-          {countdown ? <span className="countdown" title="Time left">{countdown}</span> : null}
+          {countdown ? <span className="countdown" title="Time left in this session">{countdown} left</span> : null}
           {session ? (
             <button className="button button-small button-danger" onClick={onStop}>
               Stop

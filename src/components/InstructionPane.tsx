@@ -22,6 +22,8 @@ type Props = {
   onNext: () => void;
   onRun?: (command: string) => void;
   statusLine?: string | null;
+  /** Time spent on the exercise; in the footer, so it stays in view on long steps. */
+  timer?: ReactNode;
   /** Where to go from the finish page. */
   finishLinks?: ReactNode;
 };
@@ -47,6 +49,7 @@ export function InstructionPane({
   onNext,
   onRun,
   statusLine,
+  timer,
   finishLinks,
 }: Props) {
   const onIntro = currentStep === 0;
@@ -94,7 +97,10 @@ export function InstructionPane({
         {onFinish && finishLinks ? <nav className="finish-links" aria-label="What next">{finishLinks}</nav> : null}
       </div>
       <footer className="instructions-footer">
-        <span className="muted small" role="status">{statusLine ?? ""}</span>
+        <div className="instructions-state">
+          {timer}
+          <span className="muted small" role="status">{statusLine ?? ""}</span>
+        </div>
         <div className="instructions-buttons">
           {onIntro ? (
             <button className="button button-primary" onClick={onStart} disabled={!canStart || busy}>

@@ -160,7 +160,11 @@ export type SessionRecord = {
   lastCheckStartedAt?: number;
   lastCheckCompletedAt?: number;
   lastValidationDurationMs?: number;
+  /** The learner first pressed START; unset for playgrounds. Starts the exercise timer. */
+  exerciseStartedAt?: number;
+  /** The learner first reached the finish page with every step completed. Stops the exercise timer. */
   completedAt?: number;
+  /** The session became stopped, expired or errored. */
   stoppedAt?: number;
   stopReason?: string;
   cleanupRequestedAt?: number;
@@ -286,7 +290,9 @@ export type ProgressRecord = {
   summary?: string;
   completedSteps?: number;
   totalSteps?: number;
+  /** When the session was requested; the time spent counts from `exerciseStartedAt`. */
   startedAt: number;
+  exerciseStartedAt?: number;
   completedAt?: number;
   createdAt: number;
   updatedAt: number;

@@ -453,6 +453,7 @@ export const SessionEntity = {
       "lastCheckStartedAt",
       "lastCheckCompletedAt",
       "lastValidationDurationMs",
+      "exerciseStartedAt",
       "completedAt",
       "stoppedAt",
       "stopReason",
@@ -642,6 +643,7 @@ export const ProgressEntity = {
     putOptional(item, "summary", progress.summary);
     putOptional(item, "completedSteps", progress.completedSteps);
     putOptional(item, "totalSteps", progress.totalSteps);
+    putOptional(item, "exerciseStartedAt", progress.exerciseStartedAt);
     putOptional(item, "completedAt", progress.completedAt);
     return item;
   },
@@ -658,6 +660,7 @@ export const ProgressEntity = {
       ...(optNum(item, "completedSteps") !== undefined ? { completedSteps: optNum(item, "completedSteps") } : {}),
       ...(optNum(item, "totalSteps") !== undefined ? { totalSteps: optNum(item, "totalSteps") } : {}),
       startedAt: num(item, "startedAt"),
+      ...(optNum(item, "exerciseStartedAt") !== undefined ? { exerciseStartedAt: optNum(item, "exerciseStartedAt") } : {}),
       ...(optNum(item, "completedAt") !== undefined ? { completedAt: optNum(item, "completedAt") } : {}),
       createdAt: num(item, "createdAt"),
       updatedAt: num(item, "updatedAt"),

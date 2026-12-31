@@ -6,7 +6,7 @@ import type { SessionStepRecord } from "../domain/types.ts";
 import type { Clock, ControlPlaneRepository, EventPublisher } from "../ports/repository.ts";
 import { requireSessionAgent, requireSessionOwner, type AccessConfig, type RequestContext } from "./access.ts";
 
-const MAX_RECORD_ATTEMPTS = 3;
+const MAX_STEP_ATTEMPTS = 3;
 
 export function createStepsService({
   repo,
@@ -53,44 +53,58 @@ export function createStepsService({
     },
 
     async setCurrentStep(ctx: RequestContext, args: { sessionId: string; step: number }): Promise<number> {
-      const { session, steps: existingSteps } = await repo.getSessionAndSteps(args.sessionId);
-      const owned = await requireSessionOwner(repo, ctx, config, session);
-      const timestamp = clock.now();
-      if (!canUseWorkspace(owned.status) || owned.expiresAt <= timestamp) {
-        throw new ConflictError("The session is not running; steps can no longer change");
-      }
-      const lab = await repo.getLabById(owned.labId);
-      if (!lab) throw new NotFoundError("Scenario not found");
-      const labSteps = lab.steps ?? [];
-      const plan = planStepNavigation({
-        currentStep: owned.currentStep ?? 0,
-        requestedStep: args.step,
-        steps: labSteps,
-        results: existingSteps,
-      });
-      if (!plan.allowed) throw new ValidationError(plan.reason);
+      // The write is conditional on the step the move was planned from. When the
+      // step (another tab) or the status changed meanwhile, plan again.
+      for (let attempt = 1; attempt <= MAX_STEP_ATTEMPTS; attempt += 1) {
+        const { session, steps: existingSteps } = await repo.getSessionAndSteps(args.sessionId);
+        const owned = await requireSessionOwner(repo, ctx, config, session);
+        const timestamp = clock.now();
+        if (!canUseWorkspace(owned.status) || owned.expiresAt <= timestamp) {
+          throw new ConflictError("The session is not running; steps can no longer change");
+        }
+        const lab = await repo.getLabById(owned.labId);
+        if (!lab) throw new NotFoundError("Scenario not found");
+        const labSteps = lab.steps ?? [];
+        const plan = planStepNavigation({
+          currentStep: owned.currentStep ?? 0,
+          requestedStep: args.step,
+          steps: labSteps,
+          results: existingSteps,
+        });
+        if (!plan.allowed) throw new ValidationError(plan.reason);
 
-      const progress = summarizeStepProgress(labSteps, existingSteps, plan.step);
-      const saved = await repo.saveStepNavigation({
-        sessionId: owned._id,
-        expectedStatus: owned.status,
-        currentStep: plan.step,
-        timestamp,
-        progressPatch: {
-          completedSteps: progress.completedSteps,
-          totalSteps: progress.totalSteps,
-          complete: progress.complete,
-          updatedAt: timestamp,
-        },
-        ...(progress.complete && owned.sessionOwnerKey
-          ? { completion: { ownerKey: owned.sessionOwnerKey, labId: owned.labId, completedAt: timestamp } }
-          : {}),
-      });
-      if (!saved) {
-        throw new ConflictError("The session is not running; steps can no longer change");
+        const progress = summarizeStepProgress(labSteps, existingSteps, plan.step);
+        // Playgrounds have nothing to complete, so they are not timed. Nor is an
+        // attempt that was begun before the timer existed and went back to the
+        // intro: its checks or completion show that this is not its first START.
+        const startsExercise =
+          labSteps.length > 0 &&
+          (owned.currentStep ?? 0) === 0 &&
+          plan.step >= 1 &&
+          existingSteps.length === 0 &&
+          owned.completedAt === undefined;
+        const saved = await repo.saveStepNavigation({
+          sessionId: owned._id,
+          expectedStatus: owned.status,
+          expectedStep: owned.currentStep,
+          currentStep: plan.step,
+          timestamp,
+          startsExercise,
+          progressPatch: {
+            completedSteps: progress.completedSteps,
+            totalSteps: progress.totalSteps,
+            complete: progress.complete,
+            updatedAt: timestamp,
+          },
+          ...(progress.complete && owned.sessionOwnerKey
+            ? { completion: { ownerKey: owned.sessionOwnerKey, labId: owned.labId, completedAt: timestamp } }
+            : {}),
+        });
+        if (!saved) continue;
+        await publishStepChange(owned._id, owned.sessionOwnerKey, timestamp);
+        return plan.step;
       }
-      await publishStepChange(owned._id, owned.sessionOwnerKey, timestamp);
-      return plan.step;
+      throw new ConflictError("The step is changing in another tab; try again");
     },
 
     async recordStepResult(args: {
@@ -104,7 +118,7 @@ export function createStepsService({
       // The write is conditional on what was read. When another result or a
       // session transition got in between, decide again from the new state, so a
       // pass is never overwritten and nothing is recorded after cleanup.
-      for (let attempt = 1; attempt <= MAX_RECORD_ATTEMPTS; attempt += 1) {
+      for (let attempt = 1; attempt <= MAX_STEP_ATTEMPTS; attempt += 1) {
         const { session, steps: existingSteps } = await repo.getSessionAndSteps(args.sessionId);
         if (!session) throw new UnauthorizedError("Session agent authorization failed");
         const timestamp = clock.now();

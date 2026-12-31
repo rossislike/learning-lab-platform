@@ -1,5 +1,6 @@
 import { Link, useParams } from "react-router";
 import { api, useControlPlaneQuery } from "../lib/controlPlaneApi";
+import { ExerciseTimer } from "../components/ExerciseTimer";
 import { InstructionPane } from "../components/InstructionPane";
 import { WorkspacePane } from "../components/WorkspacePane";
 import { env } from "../lib/env";
@@ -155,6 +156,7 @@ function ScenarioShell({ area, slug }: { area: string; slug: string }) {
           onNext={() => void actions.next()}
           onRun={status.connect ? workspace.run : undefined}
           statusLine={status.canAct ? null : status.text}
+          timer={<ExerciseTimer session={session ?? state.endedSession} />}
           finishLinks={
             <>
               {next ? <Link className="button button-primary" to={`/${area}/${next.slug}`}>Next: {next.title}</Link> : null}

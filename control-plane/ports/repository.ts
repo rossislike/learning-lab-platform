@@ -118,11 +118,16 @@ export interface ControlPlaneRepository {
   getSessionAndSteps(
     sessionId: string,
   ): Promise<{ session: SessionRecord | null; steps: SessionStepRecord[] }>;
+  /** False when the session changed status or step since they were read. */
   saveStepNavigation(input: {
     sessionId: string;
     expectedStatus: SessionLifecycleStatus;
+    /** The step this move was planned from; undefined when the session had none. */
+    expectedStep: number | undefined;
     currentStep: number;
     timestamp: number;
+    /** Start the exercise timer at `timestamp`, unless it already started. */
+    startsExercise: boolean;
     progressPatch: {
       completedSteps: number;
       totalSteps: number;

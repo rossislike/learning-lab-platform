@@ -120,7 +120,13 @@ test("SessionEntity places active, uncleaned terminal, and cleaned sessions into
   assert.equal(uncleanedItem.GSI2PK.S, "SESSION_WORK#CLEANUP");
   assert.equal(uncleanedItem.GSI2SK.S, `0000000003000#${base._id}`);
 
-  const cleanedTerminal = { ...uncleanedTerminal, cleanedAt: 4000, updatedAt: 4000 };
+  const cleanedTerminal = {
+    ...uncleanedTerminal,
+    exerciseStartedAt: 2100,
+    completedAt: 2900,
+    cleanedAt: 4000,
+    updatedAt: 4000,
+  };
   const cleanedItem = SessionEntity.toItem(cleanedTerminal);
   assert.equal(cleanedItem.GSI2PK, undefined, "cleaned terminal sessions drop out of GSI2");
   assert.deepEqual(SessionEntity.fromItem(cleanedItem), cleanedTerminal);
@@ -186,6 +192,7 @@ test("Approval, Route, Step, Event, Progress, Completion, Bootstrap, Grant, Hear
     completedSteps: 1,
     totalSteps: 2,
     startedAt: 10,
+    exerciseStartedAt: 15,
     createdAt: 10,
     updatedAt: 20,
   };

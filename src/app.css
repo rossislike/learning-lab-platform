@@ -141,8 +141,10 @@ h1, h2, h3 { margin: 0; font-weight: 600; }
 .step-dot.is-done { background: #b8bcc6; }
 .step-dot.is-current { border-color: var(--accent); background: var(--accent); }
 .instructions-footer {
-  border-top: 1px solid var(--line); padding: 12px 24px; display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  border-top: 1px solid var(--line); padding: 12px 24px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 12px;
 }
+.instructions-state { display: flex; flex-direction: column; }
+.exercise-timer { font-size: 13px; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
 .finish-links { border-top: 1px solid var(--line); padding-top: 14px; display: flex; flex-direction: column; gap: 6px; }
 .finish-links .button { text-decoration: none; text-align: center; }
 .instructions-buttons { display: flex; gap: 10px; margin-left: auto; }

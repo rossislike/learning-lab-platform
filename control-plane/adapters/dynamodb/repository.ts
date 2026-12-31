@@ -847,8 +847,10 @@ export class DynamoDbControlPlaneRepository implements ControlPlaneRepository {
   async saveStepNavigation(input: {
     sessionId: string;
     expectedStatus: SessionLifecycleStatus;
+    expectedStep: number | undefined;
     currentStep: number;
     timestamp: number;
+    startsExercise: boolean;
     progressPatch: {
       completedSteps: number;
       totalSteps: number;
@@ -857,16 +859,25 @@ export class DynamoDbControlPlaneRepository implements ControlPlaneRepository {
     };
     completion?: { ownerKey: string; labId: string; completedAt: number };
   }): Promise<boolean> {
+    // The first START and the first completion win: going back or finishing
+    // again never moves the exercise timer.
+    const startTimer = (now: string) =>
+      input.startsExercise ? `, exerciseStartedAt = if_not_exists(exerciseStartedAt, ${now})` : "";
+    const stopTimer = (now: string) =>
+      input.progressPatch.complete ? `, completedAt = if_not_exists(completedAt, ${now})` : "";
     const transactItems: TransactWriteItem[] = [
       {
         Update: {
           TableName: this.tableName,
           Key: SessionEntity.key(input.sessionId),
-          ConditionExpression: "attribute_exists(PK) AND #status = :expectedStatus",
-          UpdateExpression: "SET currentStep = :step, updatedAt = :ts",
+          ConditionExpression: `attribute_exists(PK) AND #status = :expectedStatus AND ${
+            input.expectedStep === undefined ? "attribute_not_exists(currentStep)" : "currentStep = :expectedStep"
+          }`,
+          UpdateExpression: `SET currentStep = :step, updatedAt = :ts${startTimer(":ts")}${stopTimer(":ts")}`,
           ExpressionAttributeNames: { "#status": "status" },
           ExpressionAttributeValues: {
             ":expectedStatus": { S: input.expectedStatus },
+            ...(input.expectedStep !== undefined ? { ":expectedStep": { N: String(input.expectedStep) } } : {}),
             ":step": { N: String(input.currentStep) },
             ":ts": { N: String(input.timestamp) },
           },
@@ -877,9 +888,7 @@ export class DynamoDbControlPlaneRepository implements ControlPlaneRepository {
           TableName: this.tableName,
           Key: ProgressEntity.key(input.sessionId),
           ConditionExpression: "attribute_exists(PK)",
-          UpdateExpression: input.progressPatch.complete
-            ? "SET completedSteps = :cs, totalSteps = :tsCount, completedAt = if_not_exists(completedAt, :now), updatedAt = :now"
-            : "SET completedSteps = :cs, totalSteps = :tsCount, updatedAt = :now",
+          UpdateExpression: `SET completedSteps = :cs, totalSteps = :tsCount, updatedAt = :now${startTimer(":now")}${stopTimer(":now")}`,
           ExpressionAttributeValues: {
             ":cs": { N: String(input.progressPatch.completedSteps) },
             ":tsCount": { N: String(input.progressPatch.totalSteps) },
