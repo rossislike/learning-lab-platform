@@ -298,6 +298,15 @@ export type ProgressRecord = {
   updatedAt: number;
 };
 
+/** How long one attempt (session) took, from its first START to its first completion. */
+export type ExerciseTimeRecord = {
+  ownerKey: string;
+  labId: string;
+  sessionId: string;
+  durationMs: number;
+  completedAt: number;
+};
+
 export type RunnerHeartbeatRecord = {
   runner: "kubernetes";
   runnerId: string;

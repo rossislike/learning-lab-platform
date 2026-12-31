@@ -5,6 +5,7 @@ import {
   ApprovalEntity,
   AreaEntity,
   BootstrapCodeEntity,
+  ExerciseTimeEntity,
   LabCompletionEntity,
   LabEntity,
   LabSlugEntity,
@@ -200,6 +201,12 @@ test("Approval, Route, Step, Event, Progress, Completion, Bootstrap, Grant, Hear
 
   const compItem = LabCompletionEntity.toItem("iss|sub", "lab1", 999);
   assert.deepEqual(LabCompletionEntity.fromItem(compItem), { ownerKey: "iss|sub", labId: "lab1", completedAt: 999 });
+
+  const time = { ownerKey: "iss|sub", labId: "lab1", sessionId: "s1", durationMs: 984, completedAt: 999 };
+  const timeItem = ExerciseTimeEntity.toItem(time);
+  assert.deepEqual(ExerciseTimeEntity.fromItem(timeItem), time);
+  assert.deepEqual([timeItem.PK, timeItem.SK.S], [compItem.PK, "TIME#lab1#s1"], "beside the completion, one per session");
+  assert.notEqual(timeItem.GSI1PK.S, compItem.GSI1PK.S, "local completedLabs reads its whole index partition");
 
   const code = {
     _id: "c1",

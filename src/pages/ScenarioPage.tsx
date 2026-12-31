@@ -1,6 +1,7 @@
 import { Link, useParams } from "react-router";
-import { api, useControlPlaneQuery } from "../lib/controlPlaneApi";
+import { api, useControlPlaneQuery, useControlPlaneQueryState } from "../lib/controlPlaneApi";
 import { ExerciseTimer } from "../components/ExerciseTimer";
+import { ExerciseTimesSummary } from "../components/ExerciseTimesSummary";
 import { InstructionPane } from "../components/InstructionPane";
 import { WorkspacePane } from "../components/WorkspacePane";
 import { env } from "../lib/env";
@@ -26,6 +27,10 @@ function ScenarioShell({ area, slug }: { area: string; slug: string }) {
   const workspace = useWorkspace();
   const now = useNow(15_000);
   const finished = Boolean(lab) && state.currentStep > state.stepCount;
+  // Loaded when the intro or finish page opens, so the finish page includes the completion that led to it.
+  // Its error is ignored: missing past times must not interrupt an exercise.
+  const showsTimes = match === "found" && !state.loading && (state.currentStep === 0 || finished);
+  const { value: exerciseTimes } = useControlPlaneQueryState(api.progress.exerciseTimes, showsTimes ? {} : "skip");
   const areaLabs = useControlPlaneQuery(api.labs.listByArea, finished ? { area } : "skip");
 
   if (match === "unknown") {
@@ -157,6 +162,7 @@ function ScenarioShell({ area, slug }: { area: string; slug: string }) {
           onRun={status.connect ? workspace.run : undefined}
           statusLine={status.canAct ? null : status.text}
           timer={<ExerciseTimer session={session ?? state.endedSession} />}
+          times={<ExerciseTimesSummary times={exerciseTimes?.find((times) => times.labId === lab._id)} />}
           finishLinks={
             <>
               {next ? <Link className="button button-primary" to={`/${area}/${next.slug}`}>Next: {next.title}</Link> : null}

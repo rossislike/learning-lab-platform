@@ -99,6 +99,21 @@ export function createStepsService({
           ...(progress.complete && owned.sessionOwnerKey
             ? { completion: { ownerKey: owned.sessionOwnerKey, labId: owned.labId, completedAt: timestamp } }
             : {}),
+          // The first completion stops the timer; finishing again after BACK does not count.
+          ...(progress.complete &&
+          owned.sessionOwnerKey &&
+          owned.exerciseStartedAt !== undefined &&
+          owned.completedAt === undefined
+            ? {
+                exerciseTime: {
+                  ownerKey: owned.sessionOwnerKey,
+                  labId: owned.labId,
+                  sessionId: owned._id,
+                  durationMs: timestamp - owned.exerciseStartedAt,
+                  completedAt: timestamp,
+                },
+              }
+            : {}),
         });
         if (!saved) continue;
         await publishStepChange(owned._id, owned.sessionOwnerKey, timestamp);

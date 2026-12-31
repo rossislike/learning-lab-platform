@@ -17,6 +17,7 @@ import type {
   AccessGrantRecord,
   AreaRecord,
   BootstrapCodeRecord,
+  ExerciseTimeRecord,
   LabRecord,
   LeaseRecord,
   ProgressRecord,
@@ -41,6 +42,7 @@ import {
   ApprovalEntity,
   AreaEntity,
   BootstrapCodeEntity,
+  ExerciseTimeEntity,
   LabCompletionEntity,
   LabEntity,
   LabSlugEntity,
@@ -858,6 +860,7 @@ export class DynamoDbControlPlaneRepository implements ControlPlaneRepository {
       updatedAt: number;
     };
     completion?: { ownerKey: string; labId: string; completedAt: number };
+    exerciseTime?: ExerciseTimeRecord;
   }): Promise<boolean> {
     // The first START and the first completion win: going back or finishing
     // again never moves the exercise timer.
@@ -908,6 +911,12 @@ export class DynamoDbControlPlaneRepository implements ControlPlaneRepository {
             input.completion.completedAt,
           ),
         },
+      });
+    }
+
+    if (input.exerciseTime) {
+      transactItems.push({
+        Put: { TableName: this.tableName, Item: ExerciseTimeEntity.toItem(input.exerciseTime) },
       });
     }
 
@@ -1024,6 +1033,27 @@ export class DynamoDbControlPlaneRepository implements ControlPlaneRepository {
       ExpressionAttributeValues: { ":pk": { S: LabCompletionEntity.ALL_PK } },
     });
     return [...new Set(items.map((item) => LabCompletionEntity.fromItem(item).labId))];
+  }
+
+  async listExerciseTimes(ownerKey: string | null): Promise<ExerciseTimeRecord[]> {
+    const items = await this.queryAll(
+      ownerKey !== null
+        ? {
+            KeyConditionExpression: "PK = :pk AND begins_with(SK, :prefix)",
+            ExpressionAttributeValues: {
+              ":pk": LabCompletionEntity.pk(ownerKey),
+              ":prefix": { S: ExerciseTimeEntity.SK_PREFIX },
+            },
+            // The finish page asks right after the completion was written.
+            ConsistentRead: true,
+          }
+        : {
+            IndexName: GSI1_NAME,
+            KeyConditionExpression: "GSI1PK = :pk",
+            ExpressionAttributeValues: { ":pk": { S: ExerciseTimeEntity.ALL_PK } },
+          },
+    );
+    return items.map(ExerciseTimeEntity.fromItem);
   }
 
   async getProgressBySession(sessionId: string): Promise<ProgressRecord | null> {

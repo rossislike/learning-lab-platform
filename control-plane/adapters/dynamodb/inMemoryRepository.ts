@@ -3,6 +3,7 @@ import type {
   AccessGrantRecord,
   AreaRecord,
   BootstrapCodeRecord,
+  ExerciseTimeRecord,
   LabRecord,
   LeaseRecord,
   ProgressRecord,
@@ -45,6 +46,7 @@ export class InMemoryControlPlaneRepository implements ControlPlaneRepository {
   readonly events = new Map<string, SessionEventRecord[]>();
   readonly progress = new Map<string, ProgressRecord>();
   readonly completions = new Map<string, Set<string>>(); // ownerKey -> Set<labId>
+  readonly exerciseTimes = new Map<string, ExerciseTimeRecord>(); // sessionId -> record
   readonly bootstrapCodes = new Map<string, BootstrapCodeRecord>(); // codeHash -> record
   readonly grants = new Map<string, AccessGrantRecord>();
   readonly leases = new Map<string, LeaseRecord>();
@@ -369,6 +371,7 @@ export class InMemoryControlPlaneRepository implements ControlPlaneRepository {
       updatedAt: number;
     };
     completion?: { ownerKey: string; labId: string; completedAt: number };
+    exerciseTime?: ExerciseTimeRecord;
   }): Promise<boolean> {
     const existing = this.sessions.get(input.sessionId);
     if (existing?.status !== input.expectedStatus || existing.currentStep !== input.expectedStep) return false;
@@ -408,6 +411,7 @@ export class InMemoryControlPlaneRepository implements ControlPlaneRepository {
       }
       set.add(input.completion.labId);
     }
+    if (input.exerciseTime) this.exerciseTimes.set(input.sessionId, clone(input.exerciseTime));
     return true;
   }
 
@@ -471,6 +475,12 @@ export class InMemoryControlPlaneRepository implements ControlPlaneRepository {
       for (const labId of set) all.add(labId);
     }
     return [...all];
+  }
+
+  async listExerciseTimes(ownerKey: string | null): Promise<ExerciseTimeRecord[]> {
+    return [...this.exerciseTimes.values()]
+      .filter((time) => ownerKey === null || time.ownerKey === ownerKey)
+      .map(clone);
   }
 
   async getProgressBySession(sessionId: string): Promise<ProgressRecord | null> {

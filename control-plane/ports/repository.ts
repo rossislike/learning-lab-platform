@@ -3,6 +3,7 @@ import type {
   AreaRecord,
   BootstrapCodeRecord,
   DomainChangeEvent,
+  ExerciseTimeRecord,
   LabRecord,
   LeaseRecord,
   ProgressRecord,
@@ -135,6 +136,8 @@ export interface ControlPlaneRepository {
       updatedAt: number;
     };
     completion?: { ownerKey: string; labId: string; completedAt: number };
+    /** Only on the first completion of an attempt whose timer was started. */
+    exerciseTime?: ExerciseTimeRecord;
   }): Promise<boolean>;
   /**
    * False when the step was written concurrently (`expectedAttempts` moved) or
@@ -157,6 +160,8 @@ export interface ControlPlaneRepository {
     completion?: { ownerKey: string; labId: string; completedAt: number };
   }): Promise<boolean>;
   listCompletedLabIds(ownerKey: string | null): Promise<string[]>;
+  /** Every timed completion of one learner, or of everyone for null (local mode). */
+  listExerciseTimes(ownerKey: string | null): Promise<ExerciseTimeRecord[]>;
   getProgressBySession(sessionId: string): Promise<ProgressRecord | null>;
 
   // --- Workspace Access (Bootstrap, Grants, Routes) -------------------------

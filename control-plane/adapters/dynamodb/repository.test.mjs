@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { SessionEntity, SessionStepEntity } from "./entities/index.ts";
+import { ExerciseTimeEntity, SessionEntity, SessionStepEntity } from "./entities/index.ts";
 import { DynamoDbControlPlaneRepository } from "./repository.ts";
 import { MAX_WRITE_ATTEMPTS } from "./writeRetry.ts";
 
@@ -197,6 +197,49 @@ test("a step result is only written over the attempt, status and token it was de
   for (const codes of [["ConditionalCheckFailed", "None"], ["None", "ConditionalCheckFailed"]]) {
     assert.equal(await setup(cancelled(...codes, "None", "None")).repo.saveStepResult(result), false);
   }
+});
+
+test("an exercise time is written in the transaction that completes the exercise", async () => {
+  const time = { ownerKey: "cognito|ada", labId: "lab1", sessionId: "s1", durationMs: 4, completedAt: 9 };
+  const finish = {
+    sessionId: "s1",
+    expectedStatus: "running",
+    expectedStep: 1,
+    currentStep: 2,
+    timestamp: 9,
+    startsExercise: false,
+    progressPatch: { completedSteps: 1, totalSteps: 1, complete: true, updatedAt: 9 },
+    completion: { ownerKey: "cognito|ada", labId: "lab1", completedAt: 9 },
+  };
+  const { repo, sent } = setup({});
+  await repo.saveStepNavigation({ ...finish, exerciseTime: time });
+  await repo.saveStepNavigation(finish);
+  const [timed, untimed] = sent.map(({ input }) => input.TransactItems.map(({ Put }) => Put?.Item));
+  assert.deepEqual(timed.at(-1), ExerciseTimeEntity.toItem(time));
+  assert.equal(untimed.length, timed.length - 1);
+});
+
+test("a learner's exercise times are a strongly consistent read of every page; local mode reads the index", async () => {
+  const time = { ownerKey: "cognito|ada", labId: "lab1", sessionId: "s1", durationMs: 4, completedAt: 9 };
+  const second = { ...time, sessionId: "s2" };
+  const pages = () => [
+    { Items: [ExerciseTimeEntity.toItem(time)], LastEvaluatedKey: { PK: { S: "next" } } },
+    { Items: [ExerciseTimeEntity.toItem(second)] },
+  ];
+  const signedIn = setup(...pages());
+  assert.deepEqual(await signedIn.repo.listExerciseTimes("cognito|ada"), [time, second]);
+  for (const { input } of signedIn.sent) {
+    assert.equal(input.ConsistentRead, true);
+    assert.equal(input.IndexName, undefined);
+    assert.deepEqual(input.ExpressionAttributeValues, { ":pk": ExerciseTimeEntity.toItem(time).PK, ":prefix": { S: "TIME#" } });
+  }
+  assert.deepEqual(signedIn.sent[1].input.ExclusiveStartKey, { PK: { S: "next" } });
+
+  const local = setup(...pages());
+  assert.deepEqual(await local.repo.listExerciseTimes(null), [time, second]);
+  assert.equal(local.sent[0].input.IndexName, "GSI1");
+  assert.equal(local.sent[0].input.ConsistentRead, undefined, "an index has no strongly consistent reads");
+  assert.deepEqual(local.sent[0].input.ExpressionAttributeValues, { ":pk": ExerciseTimeEntity.toItem(time).GSI1PK });
 });
 
 test("replacing approvals moves one pointer and supersedes only approvals that are still active", async () => {

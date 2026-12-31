@@ -1,3 +1,4 @@
+import { summarizeExerciseTimes, type ExerciseTimes } from "../domain/exerciseTimes.ts";
 import type { Clock, ControlPlaneRepository, EventPublisher } from "../ports/repository.ts";
 import { learnerOwnerKey, type RequestContext } from "./access.ts";
 import { createCatalogService } from "./catalogService.ts";
@@ -50,6 +51,11 @@ export function createControlPlane({
     async completedLabs(ctx: RequestContext): Promise<string[]> {
       const ownerKey = learnerOwnerKey(ctx, config);
       return await repo.listCompletedLabIds(ownerKey);
+    },
+    /** The learner's own fastest and average time, for every exercise they completed. */
+    async exerciseTimes(ctx: RequestContext): Promise<ExerciseTimes[]> {
+      const ownerKey = learnerOwnerKey(ctx, config);
+      return summarizeExerciseTimes(await repo.listExerciseTimes(ownerKey));
     },
   };
 

@@ -6,6 +6,7 @@ import type {
   RunnerHeartbeatRecord,
   UserRecord,
 } from "../../control-plane/domain/types";
+import type { ExerciseTimes } from "../../control-plane/domain/exerciseTimes";
 import type { EndpointScope } from "../../control-plane/domain/accessPolicy";
 import { backoffMs, isTransientError } from "./apiError";
 
@@ -73,6 +74,8 @@ export const api = {
   },
   progress: {
     completedLabs: q<Record<string, never>, string[]>("progress:completedLabs", "steps", true),
+    // Not live: it only changes with a completion, which also changes the session.
+    exerciseTimes: q<Record<string, never>, ExerciseTimes[]>("progress:exerciseTimes", "sessions"),
   },
   runners: {
     latest: q<{ runner: "kubernetes" }, RunnerHeartbeatRecord | null>("runners:latest", "runners", true),

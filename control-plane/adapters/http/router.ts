@@ -55,6 +55,7 @@ export const BROWSER_QUERY_PATHS: ReadonlySet<string> = new Set([
   "users:viewer",
   "users:current",
   "progress:completedLabs",
+  "progress:exerciseTimes",
   "runners:latest",
   "sessions:list",
   "sessions:listAll",
@@ -252,6 +253,8 @@ export function createHttpRouter({
         return await app.users.current(ctx);
       case "progress:completedLabs":
         return await app.progress.completedLabs(ctx);
+      case "progress:exerciseTimes":
+        return await app.progress.exerciseTimes(ctx);
       case "runners:latest": {
         const runner = requireString(args, "runner");
         if (runner !== "kubernetes") throw new ValidationError("runner must be kubernetes");

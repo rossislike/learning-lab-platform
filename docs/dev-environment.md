@@ -127,9 +127,11 @@ If more than one account carries the email the command refuses; pass
 read its events; they get no workspace or step access to another learner's
 session.
 
-Locally with auth disabled everyone is an operator. Learner queries
-(`sessions.list`, `progress.completedLabs`) are owner-indexed; `sessions.listAll` and
-`labs.seedScenarios` require the role.
+Locally with auth disabled everyone is an operator, and learner queries
+(`sessions.list`, `progress.completedLabs`, `progress.exerciseTimes`) cover all
+local learners: "Your fastest" and "Your average" are then shared. For a
+signed-in learner they read only that learner's own items. `sessions.listAll`
+and `labs.seedScenarios` require the operator role.
 
 ## Deploying
 

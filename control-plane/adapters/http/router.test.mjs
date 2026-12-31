@@ -84,6 +84,8 @@ test("hosted: every browser path but users:viewer needs a verified identity", as
     }
   }
   assert.equal((await call("/api/v1/query", "areas:list", { bearer: "ada" })).status, 200);
+  const times = await call("/api/v1/query", "progress:exerciseTimes", { bearer: "ada" });
+  assert.deepEqual([times.status, times.body.value], [200, []]);
 });
 
 test("unauthenticated local mode serves browser paths on both surfaces, but never opens the IAM routes", async () => {

@@ -11,6 +11,7 @@ import type {
   AccessGrantRecord,
   AreaRecord,
   BootstrapCodeRecord,
+  ExerciseTimeRecord,
   HostedScenarioSnapshot,
   LabRecord,
   LeaseRecord,
@@ -692,6 +693,37 @@ export const LabCompletionEntity = {
     return {
       ownerKey: str(item, "ownerKey"),
       labId: str(item, "labId"),
+      completedAt: num(item, "completedAt"),
+    };
+  },
+};
+
+/** In the learner's `LabCompletion` partition, one per completed attempt rather than one per lab. */
+export const ExerciseTimeEntity = {
+  type: "ExerciseTime" as const,
+  ALL_PK: "EXERCISE_TIMES#ALL",
+  SK_PREFIX: "TIME#",
+  toItem(time: ExerciseTimeRecord): DynamoItem {
+    const sk = `${ExerciseTimeEntity.SK_PREFIX}${time.labId}#${time.sessionId}`;
+    return {
+      PK: LabCompletionEntity.pk(time.ownerKey),
+      SK: { S: sk },
+      GSI1PK: { S: ExerciseTimeEntity.ALL_PK },
+      GSI1SK: { S: sk },
+      Type: { S: ExerciseTimeEntity.type },
+      ownerKey: { S: time.ownerKey },
+      labId: { S: time.labId },
+      sessionId: { S: time.sessionId },
+      durationMs: { N: String(time.durationMs) },
+      completedAt: { N: String(time.completedAt) },
+    };
+  },
+  fromItem(item: DynamoItem): ExerciseTimeRecord {
+    return {
+      ownerKey: str(item, "ownerKey"),
+      labId: str(item, "labId"),
+      sessionId: str(item, "sessionId"),
+      durationMs: num(item, "durationMs"),
       completedAt: num(item, "completedAt"),
     };
   },

@@ -20,12 +20,14 @@ session is a Kubernetes pod — `kind` locally, EKS in `dev`.
 Reference screenshots are in [`docs/2026-10-22/`](docs/2026-10-22/).
 
 1. **Areas** — a searchable grid of topics (Linux, Git, Node, React, …).
-2. **Scenarios** — cards per area, with a check mark once completed.
+2. **Scenarios** — cards per area, with a check mark once completed and the
+   learner's own fastest and average time.
 3. **Scenario shell** — instructions on the left (`START` → steps with
    `BACK`/`NEXT` and verification → finish), a tabbed workspace on the right
    (`Terminal`, `Editor`, `Preview`, `+`), TTL countdown in the header. A timer
    under the instructions shows how long the learner has spent on the exercise,
-   from `START` to the finish page.
+   from `START` to the finish page. The intro and finish pages show the learner's
+   fastest and average time and how often they completed the exercise.
 
 ## Architecture
 

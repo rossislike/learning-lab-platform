@@ -275,6 +275,59 @@ test("a failed attempt keeps its time when the environment is cleaned up later",
   assert.equal((await get(sessionId)).cleanupDurationMs, 30_000);
 });
 
+test("exerciseTimes gives each learner their own fastest and average over completed attempts", async () => {
+  const { app, repo, labId, addSession, advanceClock } = await setup({ steps: [{ title: "One", content: "1" }] });
+  const attempt = async (name, seconds, finish = true) => {
+    const sessionId = await addSession({ sessionOwnerKey: `cognito|${name}` });
+    await app.steps.setCurrentStep(learner(name), { sessionId, step: 1 });
+    advanceClock(seconds * 1_000);
+    if (finish) await app.steps.setCurrentStep(learner(name), { sessionId, step: 2 });
+  };
+  await attempt("ada", 60);
+  await attempt("ada", 20);
+  await attempt("ada", 5, false);
+  await attempt("bob", 10);
+
+  assert.deepEqual(await app.progress.exerciseTimes(learner("ada")), [
+    { labId, completions: 2, fastestMs: 20_000, averageMs: 40_000 },
+  ]);
+  assert.deepEqual(await app.progress.exerciseTimes(learner("bob")), [
+    { labId, completions: 1, fastestMs: 10_000, averageMs: 10_000 },
+  ]);
+  assert.deepEqual(await app.progress.exerciseTimes(learner("eve")), []);
+  await assert.rejects(app.progress.exerciseTimes(anon), /Authentication required/);
+
+  const localApp = createControlPlane({
+    repo,
+    config: { allowUnauthenticatedLocalMode: true, hostedEnvironment: "local", runnerSharedSecret: SECRET, maxActiveSessions: 5 },
+  });
+  assert.deepEqual(await localApp.progress.exerciseTimes(anon), [
+    { labId, completions: 3, fastestMs: 10_000, averageMs: 30_000 },
+  ]);
+});
+
+test("an attempt counts once in exerciseTimes, and only when it was timed", async () => {
+  const { app, repo, labId, addSession, advanceClock } = await setup({ steps: [{ title: "One", content: "1" }] });
+  const ada = learner("ada");
+  const visit = async (sessionId, ...steps) => {
+    for (const step of steps) {
+      advanceClock(1_000);
+      await app.steps.setCurrentStep(ada, { sessionId, step });
+    }
+  };
+  await visit(await addSession({ currentStep: 1 }), 2);
+  assert.deepEqual(await app.progress.completedLabs(ada), [labId]);
+  assert.deepEqual(await app.progress.exerciseTimes(ada), [], "begun before the timer existed");
+
+  await visit(await addSession(), 1, 2, 1, 2);
+  const once = [{ labId, completions: 1, fastestMs: 1_000, averageMs: 1_000 }];
+  assert.deepEqual(await app.progress.exerciseTimes(ada), once, "BACK and finishing again adds nothing");
+
+  repo.labs.get(labId).steps = [];
+  await visit(await addSession(), 1);
+  assert.deepEqual(await app.progress.exerciseTimes(ada), once, "a playground is not timed");
+});
+
 test("completedLabs keeps old completions behind any history, per learner and in local mode", async () => {
   const { app, repo, labId } = await setup({ steps: [] });
   const busy = await repo.upsertLabBySlug({

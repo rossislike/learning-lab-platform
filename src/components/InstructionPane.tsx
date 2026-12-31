@@ -24,6 +24,8 @@ type Props = {
   statusLine?: string | null;
   /** Time spent on the exercise; in the footer, so it stays in view on long steps. */
   timer?: ReactNode;
+  /** The learner's past times, shown before starting and after finishing. */
+  times?: ReactNode;
   /** Where to go from the finish page. */
   finishLinks?: ReactNode;
 };
@@ -50,6 +52,7 @@ export function InstructionPane({
   onRun,
   statusLine,
   timer,
+  times,
   finishLinks,
 }: Props) {
   const onIntro = currentStep === 0;
@@ -82,6 +85,7 @@ export function InstructionPane({
             <span className="step-rule" />
           </div>
         ) : null}
+        {onIntro || onFinish ? times : null}
         {onIntro && !lab.intro ? <p className="muted">{lab.summary}</p> : null}
         <Markdown content={content} onRun={onRun} />
         {/* Always mounted: screen readers announce changes inside a live region, not its arrival. */}
