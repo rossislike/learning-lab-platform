@@ -13,6 +13,7 @@ import { DynamoDbControlPlaneRepository } from "../adapters/dynamodb/repository.
 import { buildCreateTableInput } from "../adapters/dynamodb/tableSchema.ts";
 import { createCognitoJwtVerifier } from "../adapters/http/cognitoJwt.ts";
 import { createHttpRouter } from "../adapters/http/router.ts";
+import { configuredHostedEnvironment } from "../domain/scenarioArtifactPolicy.ts";
 import type { DomainChangeEvent } from "../domain/types.ts";
 import type { ControlPlaneRepository, EventPublisher } from "../ports/repository.ts";
 
@@ -75,11 +76,12 @@ export async function startLocalControlPlane({
     },
   };
 
-  const config = readControlPlaneConfig({
-    ALLOW_UNAUTHENTICATED_LOCAL_MODE: "true",
-    HOSTED_ENVIRONMENT: "local",
-    ...env,
-  });
+  const config = readControlPlaneConfig(env);
+  // `readControlPlaneConfig` takes a mistyped "dev" for local; this throws on it.
+  const hostedEnvironment = configuredHostedEnvironment(env.HOSTED_ENVIRONMENT ?? "local");
+  if (config.allowUnauthenticatedLocalMode && hostedEnvironment === "dev") {
+    throw new Error("ALLOW_UNAUTHENTICATED_LOCAL_MODE=true is refused when HOSTED_ENVIRONMENT=dev");
+  }
   const allowedOrigins = trustedOrigins(env.LOCAL_ALLOWED_ORIGINS);
   const jwtVerifier =
     env.COGNITO_USER_POOL_ID && env.COGNITO_CLIENT_ID
@@ -89,7 +91,7 @@ export async function startLocalControlPlane({
         })
       : undefined;
   if (!config.allowUnauthenticatedLocalMode && !jwtVerifier) {
-    throw new Error("COGNITO_USER_POOL_ID and COGNITO_CLIENT_ID are required unless ALLOW_UNAUTHENTICATED_LOCAL_MODE=true");
+    throw new Error("COGNITO_USER_POOL_ID and COGNITO_CLIENT_ID are required unless ALLOW_UNAUTHENTICATED_LOCAL_MODE=true (never with HOSTED_ENVIRONMENT=dev)");
   }
 
   const app = createControlPlane({ repo, config, publisher });

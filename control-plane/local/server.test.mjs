@@ -96,3 +96,9 @@ test("the server refuses to start with a wildcard origin, or with sign-in but no
   await assert.rejects(withServer({ LOCAL_ALLOWED_ORIGINS: "*" }, () => undefined), /exact origins/);
   await assert.rejects(withServer({ ALLOW_UNAUTHENTICATED_LOCAL_MODE: "false" }, () => undefined), /COGNITO_USER_POOL_ID/);
 });
+
+test("the server never runs unauthenticated as the dev environment, or by default", async () => {
+  await assert.rejects(withServer({ HOSTED_ENVIRONMENT: "dev" }, () => undefined), /refused when HOSTED_ENVIRONMENT=dev/);
+  await assert.rejects(withServer({ HOSTED_ENVIRONMENT: "Dev" }, () => undefined), /must be local or dev/);
+  await assert.rejects(withServer({ ALLOW_UNAUTHENTICATED_LOCAL_MODE: undefined }, () => undefined), /COGNITO_USER_POOL_ID/);
+});
