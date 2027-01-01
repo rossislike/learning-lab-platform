@@ -5,6 +5,7 @@ import { api, useControlPlaneMutation, useControlPlaneQueryState } from "../lib/
 import { authConfigured, env } from "../lib/env";
 import { workspaceEndpoints } from "../lib/workspaceEndpoints";
 import { ErrorBoundary } from "./ErrorBoundary";
+import { ThemeToggle } from "./ThemeToggle";
 
 function AccountControls() {
   const syncCurrent = useControlPlaneMutation(api.users.syncCurrent);
@@ -102,6 +103,7 @@ export function Layout() {
         <nav className="topnav">
           <NavLink to="/" end className="nav-link">Areas</NavLink>
           <AdminLink />
+          <ThemeToggle />
           {authConfigured ? <AccountControls /> : <span className="nav-muted">{env.defaultLearnerLabel}</span>}
         </nav>
       </header>

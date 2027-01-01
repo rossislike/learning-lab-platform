@@ -21,6 +21,7 @@ function status(overrides = {}) {
     usable: true,
     access: { state: "granted" },
     agent: agent(),
+    restarting: false,
     ...overrides,
   });
 }
@@ -67,6 +68,7 @@ test("nothing can start before access is granted, or once the session is stoppin
   assert.equal(stopping.canAct, false);
   assert.equal(stopping.connect, false);
   assert.equal(stopping.text, "Stopping…");
+  assert.equal(status({ sessionStatus: "stopping", usable: false, restarting: true }).text, "Restarting…");
 });
 
 test("without a session the line names the reason", () => {

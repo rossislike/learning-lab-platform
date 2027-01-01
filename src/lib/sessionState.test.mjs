@@ -1,6 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { deriveSessionView, endedReason, errorMessage, matchScenario, nextScenario } from "./sessionState.ts";
+import {
+  deriveSessionView,
+  endedReason,
+  errorMessage,
+  matchScenario,
+  nextScenario,
+  RESTART_REASON,
+} from "./sessionState.ts";
 
 const LAB = "lab-a";
 const OTHER = "lab-b";
@@ -18,6 +25,8 @@ function view(sessions, overrides = {}) {
     inFlight: false,
     pendingId: null,
     requestError: null,
+    restart: null,
+    actionError: null,
     ...overrides,
   });
 }
@@ -105,6 +114,88 @@ test("a request error applies until a newer session appears", () => {
   assert.equal(later.requestError, null);
   const endedLater = view([session("s", LAB, "stopped")], { requested: true, requestError: error });
   assert.equal(endedLater.phase, "ended");
+});
+
+const restartOf = (sessionId, stopFailed = false) => ({ requested: true, restart: { sessionId, stopFailed } });
+
+test("a restart requests a new session once the old one has ended, and only once", () => {
+  const restart = restartOf("s1");
+  const stopping = view([session("s1", LAB, "stopping")], restart);
+  assert.equal(stopping.phase, "live");
+  assert.equal(stopping.restarting, true);
+  assert.equal(stopping.shouldRequest, false);
+  const old = session("s1", LAB, "stopped");
+  const ended = view([old], restart);
+  assert.equal(ended.phase, "requesting");
+  assert.equal(ended.restarting, true);
+  assert.equal(ended.shouldRequest, true);
+  assert.equal(view([old], { ...restart, inFlight: true }).shouldRequest, false);
+});
+
+test("a restart follows a session that expired before the stop reached it", () => {
+  assert.equal(view([session("s1", LAB, "expired")], restartOf("s1")).shouldRequest, true);
+});
+
+test("a restart is over once a newer session appears, whoever started it", () => {
+  const old = session("s1", LAB, "stopped");
+  for (const status of ["requested", "running", "stopping", "stopped"]) {
+    const fresh = view([session("s2", LAB, status), old], restartOf("s1"));
+    assert.equal(fresh.latest._id, "s2");
+    assert.equal(fresh.restarting, false, status);
+    assert.equal(fresh.shouldRequest, false, status);
+  }
+});
+
+test("a restart waits for another scenario's session and resumes once that has ended", () => {
+  const old = session("s1", LAB, "stopped");
+  const blocked = view([session("x", OTHER, "running"), old], restartOf("s1"));
+  assert.equal(blocked.phase, "blocked");
+  assert.equal(blocked.restarting, false);
+  assert.equal(blocked.shouldRequest, false);
+  assert.equal(view([session("x", OTHER, "stopped"), old], restartOf("s1")).shouldRequest, true);
+});
+
+test("a scenario that left the catalog does not restart", () => {
+  const unavailable = { ...restartOf("s1"), available: false };
+  assert.equal(view([session("s1", LAB, "stopping")], unavailable).restarting, false);
+  assert.equal(view([session("s1", LAB, "stopped")], unavailable).shouldRequest, false);
+});
+
+test("a restart whose stop call failed goes on only if the server did stop the session for it", () => {
+  const failed = restartOf("s1", true);
+  assert.equal(view([session("s1", LAB, "running")], failed).restarting, false);
+  const expiredLater = view([session("s1", LAB, "expired", { stopReason: "Session TTL expired" })], failed);
+  assert.equal(expiredLater.phase, "ended");
+  assert.equal(expiredLater.shouldRequest, false);
+  const stopReason = RESTART_REASON;
+  assert.equal(view([session("s1", LAB, "stopping", { stopReason })], failed).restarting, true);
+  assert.equal(view([session("s1", LAB, "stopped", { stopReason })], failed).shouldRequest, true);
+});
+
+test("a failed stop is reported only while that session keeps running", () => {
+  const failed = { actionError: { message: "Could not stop", stopOf: "s1" } };
+  assert.equal(view([session("s1", LAB, "running")], failed).actionError, "Could not stop");
+  assert.equal(view([session("s1", OTHER, "running")], failed).actionError, "Could not stop");
+  assert.equal(view([session("s1", LAB, "stopping")], failed).actionError, null);
+  assert.equal(view([session("s2", LAB, "running"), session("s1", LAB, "stopped")], failed).actionError, null);
+  assert.equal(view([session("s1", LAB, "stopping")], { actionError: { message: "Step 1 setup" } }).actionError, "Step 1 setup");
+});
+
+test("a failed restart shows its error and does not retry by itself", () => {
+  const result = view([session("s1", LAB, "stopped")], {
+    ...restartOf("s1"),
+    requestError: { message: "Session limit reached", latestId: "s1" },
+  });
+  assert.equal(result.phase, "request-error");
+  assert.equal(result.restarting, false);
+  assert.equal(result.shouldRequest, false);
+});
+
+test("a blocking session outranks a request error, so it can be stopped from here", () => {
+  const error = { requested: true, requestError: { message: "You already have an active session", latestId: "s1" } };
+  const old = session("s1", LAB, "stopped");
+  assert.equal(view([session("x", OTHER, "running"), old], error).phase, "blocked");
+  assert.equal(view([session("x", OTHER, "stopped"), old], error).phase, "request-error");
 });
 
 test("a live session outranks a blocking one and a stale error", () => {

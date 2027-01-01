@@ -20,6 +20,11 @@ type Props = {
   onStart: () => void;
   onBack: () => void;
   onNext: () => void;
+  /** Starts the exercise over in a new environment; offered on the finish page. */
+  onRestart?: () => void;
+  /** RESTART can be pressed: no other session is in the way. */
+  canRestart: boolean;
+  restarting: boolean;
   onRun?: (command: string) => void;
   statusLine?: string | null;
   /** Time spent on the exercise; in the footer, so it stays in view on long steps. */
@@ -49,6 +54,9 @@ export function InstructionPane({
   onStart,
   onBack,
   onNext,
+  onRestart,
+  canRestart,
+  restarting,
   onRun,
   statusLine,
   timer,
@@ -112,12 +120,21 @@ export function InstructionPane({
             </button>
           ) : (
             <>
-              <button className="button" onClick={onBack} disabled={busy || !navigable}>
+              <button className="button" onClick={onBack} disabled={busy || restarting || !navigable}>
                 BACK
               </button>
               {!onFinish ? (
                 <button className="button button-primary" onClick={onNext} disabled={busy || !canStart}>
                   {checking ? "CHECKING…" : currentStep === stepCount ? "FINISH" : "NEXT"}
+                </button>
+              ) : onRestart ? (
+                <button
+                  className="button"
+                  onClick={onRestart}
+                  disabled={busy || restarting || !canRestart}
+                  title="Start from the beginning in a new environment. Your files in this one are deleted; your past times are kept."
+                >
+                  {restarting ? "RESTARTING…" : "RESTART"}
                 </button>
               ) : null}
             </>

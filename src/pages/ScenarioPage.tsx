@@ -74,6 +74,7 @@ function ScenarioShell({ area, slug }: { area: string; slug: string }) {
     usable: state.usable,
     access,
     agent,
+    restarting: state.restarting,
   });
   const next = nextScenario(areaLabs, slug);
 
@@ -159,6 +160,10 @@ function ScenarioShell({ area, slug }: { area: string; slug: string }) {
           onStart={() => void actions.goTo(1)}
           onBack={() => void actions.back()}
           onNext={() => void actions.next()}
+          // A playground has nothing to complete, and an archived scenario could not start again.
+          onRestart={stepCount > 0 && lab.status === "active" ? () => void actions.restart() : undefined}
+          canRestart={phase !== "blocked"}
+          restarting={state.restarting || phase === "requesting"}
           onRun={status.connect ? workspace.run : undefined}
           statusLine={status.canAct ? null : status.text}
           timer={<ExerciseTimer session={session ?? state.endedSession} />}

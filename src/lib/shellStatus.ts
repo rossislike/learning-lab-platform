@@ -13,6 +13,8 @@ export type ShellInput = {
   usable: boolean;
   access: { state: "none" | "bootstrapping" | "granted" | "failed" };
   agent: AgentSummary | null;
+  /** The session is being replaced by a new one. */
+  restarting: boolean;
 };
 
 export type ShellFailure = { message: string; output: string };
@@ -54,7 +56,7 @@ function isSetupDone(agent: AgentSummary) {
 }
 
 function describe(input: ShellInput): string {
-  const { phase, sessionStatus, access, agent } = input;
+  const { phase, sessionStatus, access, agent, restarting } = input;
   if (phase === "blocked") return "Another session is active.";
   if (phase === "request-error") return "Could not start a session.";
   if (phase === "ended") return "This session has ended.";
@@ -62,7 +64,7 @@ function describe(input: ShellInput): string {
   if (phase === "unavailable") return "This scenario is no longer available.";
   if (!sessionStatus) return "Requesting a session…";
   if (sessionStatus === "requested" || sessionStatus === "starting") return "Starting the environment…";
-  if (sessionStatus === "stopping") return "Stopping…";
+  if (sessionStatus === "stopping") return restarting ? "Restarting…" : "Stopping…";
   if (access.state === "failed") return "Could not connect to the workspace.";
   if (access.state !== "granted") return "Connecting to the workspace…";
   if (!agent) return "Preparing the scenario…";

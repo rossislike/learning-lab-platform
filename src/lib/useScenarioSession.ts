@@ -6,12 +6,20 @@
 // pure `deriveSessionView` (sessionState.ts): the newest session for this
 // scenario whatever its status, a request at most once per page open (and
 // only when the learner has no session for this scenario at all), explicit
-// "Start a new session" after a stop, error or expiry.
+// "Start a new session" after a stop, error or expiry. Restarting stops the
+// session and requests the next one as soon as the old one has ended.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, useControlPlaneMutation, useControlPlaneQuery } from "./controlPlaneApi";
 import type { LabRecord, PublicSession } from "../../control-plane/domain/types";
-import { deriveSessionView, errorMessage, type RequestError } from "./sessionState";
+import {
+  deriveSessionView,
+  errorMessage,
+  RESTART_REASON,
+  type ActionError,
+  type RequestError,
+  type RestartIntent,
+} from "./sessionState";
 import {
   bootstrapEndpoint,
   fetchReady,
@@ -32,7 +40,7 @@ export type AccessState = "none" | "bootstrapping" | "granted" | "failed";
 
 export type StepFeedback = { stepIndex: number; result: VerifyResult; note?: string } | null;
 
-export type BusyAction = "verify" | "move" | "stop" | null;
+export type BusyAction = "verify" | "move" | "stop" | "restart" | null;
 
 type Access = {
   sessionId: string | null;
@@ -70,14 +78,28 @@ export function useScenarioSession(lab: Lab | null | undefined, learnerLabel: st
   const [inFlight, setInFlight] = useState(false);
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [requestError, setRequestError] = useState<RequestError | null>(null);
-  // Synchronous once-per-open guard (StrictMode runs effects twice).
+  const [restartIntent, setRestartIntent] = useState<RestartIntent | null>(null);
+  const [busy, setBusy] = useState<BusyAction>(null);
+  const [actionError, setActionError] = useState<ActionError | null>(null);
+  // Synchronous once-per-open guard (StrictMode runs effects twice); a restart opens it again.
   const requestGuard = useRef(false);
 
   const labId = lab?._id ?? null;
   const available = lab?.status === "active";
   const view = useMemo(
-    () => deriveSessionView({ sessions, labId, available, requested, inFlight, pendingId, requestError }),
-    [sessions, labId, available, requested, inFlight, pendingId, requestError]
+    () =>
+      deriveSessionView({
+        sessions,
+        labId,
+        available,
+        requested,
+        inFlight,
+        pendingId,
+        requestError,
+        restart: restartIntent,
+        actionError,
+      }),
+    [sessions, labId, available, requested, inFlight, pendingId, requestError, restartIntent, actionError]
   );
   const latestIdRef = useRef<string | null>(null);
   const liveIdRef = useRef<string | null>(null);
@@ -95,6 +117,9 @@ export function useScenarioSession(lab: Lab | null | undefined, learnerLabel: st
     setInFlight(true);
     setRequestError(null);
     setPendingId(null);
+    setRestartIntent(null);
+    // The stop that led here can still be waiting for its response.
+    setBusy(null);
     try {
       setPendingId(await requestSession({ labId: lab._id, learnerLabel }));
     } catch (error) {
@@ -221,8 +246,6 @@ export function useScenarioSession(lab: Lab | null | undefined, learnerLabel: st
   const currentStep = steps?.currentStep ?? view.latest?.currentStep ?? 0;
   const stepCount = lab?.steps?.length ?? 0;
   const [feedbackState, setFeedback] = useState<(StepFeedback & { sessionId: string }) | null>(null);
-  const [busy, setBusy] = useState<BusyAction>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
 
   const goTo = useCallback(
     async (step: number) => {
@@ -235,11 +258,13 @@ export function useScenarioSession(lab: Lab | null | undefined, learnerLabel: st
         if (step >= 1 && step <= stepCount && lab?.steps?.[step - 1]?.setup && workspaceUrl) {
           openStepOnAgent(workspaceUrl, step).catch((error: unknown) => {
             if (isAccessDenied(error)) accessLost();
-            setActionError(`Step ${step} setup: ${isAccessDenied(error) ? LOST_ACCESS : errorMessage(error)}`);
+            setActionError({
+              message: `Step ${step} setup: ${isAccessDenied(error) ? LOST_ACCESS : errorMessage(error)}`,
+            });
           });
         }
       } catch (error) {
-        setActionError(errorMessage(error));
+        setActionError({ message: errorMessage(error) });
       } finally {
         setBusy(null);
       }
@@ -291,25 +316,50 @@ export function useScenarioSession(lab: Lab | null | undefined, learnerLabel: st
 
   const back = useCallback(() => goTo(Math.max(currentStep - 1, 0)), [goTo, currentStep]);
 
-  const stop = useCallback(
-    async (session: Session | null = live) => {
-      if (!session) return;
-      setBusy("stop");
+  const endSession = useCallback(
+    async (session: Session, action: "stop" | "restart") => {
+      setBusy(action);
       setActionError(null);
+      // Stopping the session being restarted cancels the restart; stopping one that blocks it does not.
+      setRestartIntent((current) => {
+        if (action === "restart") return { sessionId: session._id, stopFailed: false };
+        return current?.sessionId === session._id ? null : current;
+      });
       try {
-        await stopSession({ sessionId: session._id, reason: "Stopped by the learner" });
+        await stopSession({
+          sessionId: session._id,
+          reason: action === "restart" ? RESTART_REASON : "Stopped by the learner",
+        });
         // The grants are revoked by the stop; clearing the cookies is tidy-up.
         const endpoints = [session.workspaceUrl, session.previewUrl].filter((url) => url !== undefined);
         endpoints.forEach((url) => void logoutEndpoint(url));
         workspaceEndpoints.forget(endpoints);
       } catch (error) {
-        setActionError(`Could not stop the session: ${errorMessage(error)}`);
+        if (action === "restart") {
+          setRestartIntent((current) => (current?.sessionId === session._id ? { ...current, stopFailed: true } : current));
+        }
+        setActionError({ message: `Could not ${action} the session: ${errorMessage(error)}`, stopOf: session._id });
       } finally {
-        setBusy(null);
+        // Stop can be pressed while a restart is under way; the later action is the busy one.
+        setBusy((current) => (current === action ? null : current));
       }
     },
-    [live, stopSession]
+    [stopSession]
   );
+
+  const stop = useCallback(
+    async (session: Session | null = live) => {
+      if (session) await endSession(session, "stop");
+    },
+    [live, endSession]
+  );
+
+  /** From the beginning: a new session, so the files, checks and timer all start over. */
+  const restart = useCallback(async () => {
+    if (!live) return startRequest();
+    requestGuard.current = false;
+    await endSession(live, "restart");
+  }, [live, endSession, startRequest]);
 
   const startNew = useCallback(() => void startRequest(), [startRequest]);
   const dismissError = useCallback(() => setActionError(null), []);
@@ -341,8 +391,10 @@ export function useScenarioSession(lab: Lab | null | undefined, learnerLabel: st
     stepCount,
     feedback,
     busy,
-    actionError,
+    actionError: view.actionError,
     usable: view.usable,
-    actions: { goTo, next, back, stop, startNew, reconnect, accessLost, dismissError },
+    /** A restart is waiting for the old session to end. */
+    restarting: view.restarting,
+    actions: { goTo, next, back, stop, restart, startNew, reconnect, accessLost, dismissError },
   };
 }

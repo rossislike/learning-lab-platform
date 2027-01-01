@@ -27,7 +27,11 @@ Reference screenshots are in [`docs/2026-10-22/`](docs/2026-10-22/).
    (`Terminal`, `Editor`, `Preview`, `+`), TTL countdown in the header. A timer
    under the instructions shows how long the learner has spent on the exercise,
    from `START` to the finish page. The intro and finish pages show the learner's
-   fastest and average time and how often they completed the exercise.
+   fastest and average time and how often they completed the exercise. `RESTART`
+   on the finish page starts the exercise over in a new environment.
+
+The top bar switches between light and dark mode; until the learner chooses,
+the app follows the system setting.
 
 ## Architecture
 

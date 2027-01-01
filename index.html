@@ -4,6 +4,24 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Learning Lab Platform</title>
+    <script>
+      // Before the first paint, so a dark page never flashes white. Same rule as src/lib/theme.ts.
+      (() => {
+        let choice = null;
+        try {
+          choice = localStorage.getItem("learning-lab-theme");
+        } catch {
+          // Storage is refused: follow the system.
+        }
+        const system = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        document.documentElement.dataset.theme = choice === "light" || choice === "dark" ? choice : system;
+      })();
+    </script>
+    <style>
+      /* The page colour until app.css has loaded; same values as its --bg. */
+      html { background: #f4f5f7; color-scheme: light; }
+      html[data-theme="dark"] { background: #101216; color-scheme: dark; }
+    </style>
   </head>
   <body>
     <div id="root"></div>

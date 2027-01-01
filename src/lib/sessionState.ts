@@ -70,9 +70,29 @@ export type SessionInput<S extends SessionLike> = {
    * shows up (so an old error never outranks a live or later-ended session).
    */
   requestError: RequestError | null;
+  /** The restart the learner asked for. It stops applying once a newer session shows up. */
+  restart: RestartIntent | null;
+  /** The last failed action on a session. */
+  actionError: ActionError | null;
 };
 
 export type RequestError = { message: string; latestId: string | null };
+
+/** Once this session has ended, a new one is requested. */
+export type RestartIntent = {
+  sessionId: string;
+  /** The stop call failed, which does not say whether the server stopped the session. */
+  stopFailed: boolean;
+};
+
+export type ActionError = {
+  message: string;
+  /** Set when stopping this session failed: the error is moot once the session stops after all. */
+  stopOf?: string;
+};
+
+/** Stop reason of a restarted session; it also tells that a failed stop call did reach the server. */
+export const RESTART_REASON = "Restarted by the learner";
 
 export type SessionView<S extends SessionLike> = {
   phase: SessionPhase;
@@ -92,6 +112,10 @@ export type SessionView<S extends SessionLike> = {
   endedReason: string | null;
   /** The request error that still applies, if any. */
   requestError: string | null;
+  /** The latest session is being replaced by a new one. */
+  restarting: boolean;
+  /** The action error that still applies, if any. */
+  actionError: string | null;
 };
 
 export function endedReason(session: Pick<SessionLike, "status" | "stopReason" | "lastCheckSummary">) {
@@ -116,8 +140,10 @@ export function deriveSessionView<S extends SessionLike>(input: SessionInput<S>)
     shouldRequest: false,
     endedReason: null,
     requestError: null,
+    restarting: false,
+    actionError: null,
   };
-  const { sessions, labId } = input;
+  const { sessions, labId, restart, actionError } = input;
   if (sessions === undefined || labId === null) return empty;
 
   const latest = sessions.find((session) => session.labId === labId) ?? null;
@@ -127,12 +153,29 @@ export function deriveSessionView<S extends SessionLike>(input: SessionInput<S>)
   const ended = latest && !live ? latest : null;
   const pendingVisible = input.pendingId !== null && sessions.some((session) => session._id === input.pendingId);
   const waiting = input.inFlight || (input.pendingId !== null && !pendingVisible);
-  const view = { ...empty, latest, live, ended, blocking };
+  const restarting =
+    input.available &&
+    restart !== null &&
+    restart.sessionId === latest?._id &&
+    (!restart.stopFailed || latest.stopReason === RESTART_REASON);
+  const actionErrorApplies =
+    actionError !== null &&
+    (actionError.stopOf === undefined ||
+      sessions.some(({ _id, status }) => _id === actionError.stopOf && ACTIVE_STATUSES.has(status) && status !== "stopping"));
+  const view = {
+    ...empty,
+    latest,
+    live,
+    ended,
+    blocking,
+    actionError: actionErrorApplies ? actionError.message : null,
+  };
 
   if (live) {
     return {
       ...view,
       phase: "live",
+      restarting,
       usable: USABLE_STATUSES.has(live.status) && Boolean(live.workspaceUrl),
     };
   }
@@ -140,8 +183,10 @@ export function deriveSessionView<S extends SessionLike>(input: SessionInput<S>)
   if (waiting) return { ...view, phase: "requesting" };
   const requestError =
     input.requestError && input.requestError.latestId === (latest?._id ?? null) ? input.requestError.message : null;
-  if (requestError) return { ...view, phase: "request-error", requestError };
+  // Before the request error, which the blocking session may have caused and which cannot be retried until it stops.
   if (blocking) return { ...view, phase: "blocked" };
+  if (requestError) return { ...view, phase: "request-error", requestError };
+  if (restarting) return { ...view, phase: "requesting", restarting, shouldRequest: true };
   if (ended) return { ...view, phase: "ended", endedReason: endedReason(ended) };
   if (!input.requested) return { ...view, phase: "requesting", shouldRequest: true };
   return { ...view, phase: "idle" };
